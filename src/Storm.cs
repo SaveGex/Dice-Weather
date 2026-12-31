@@ -7,9 +7,10 @@ using Object = UnityEngine.Object;
 
 namespace Weather;
 
-// Rain, lightning and gusts under the storm cell. Rain is streaks that splash on the ground and ring the sea; lightning
-// is a jagged glowing bolt with branches and a flash of light, and when it hits a tree or a building that thing crackles
-// with sparks and glows for a moment (nothing is harmed). Strikes come at the same moments and places for every player.
+// Rain, lightning and gusts under the storms. Rain is clear streaks of water that splash on the ground and ring the sea;
+// lightning is a jagged glowing bolt from the cloud base with branches and a flash of light, and when it hits a tree or
+// a building that thing crackles with sparks and glows for a moment (nothing is harmed). Strikes come at the same
+// moments and places for every player (each storm plans its own, see Thunder).
 internal static class Storm
 {
     public static float Raining { get; private set; }
@@ -17,9 +18,6 @@ internal static class Storm
     static readonly System.Random R = new();
     static float Rnd => (float)R.NextDouble();
 
-    // Lightning plan of the round: strike k at time Times[k] after the round began, at Offsets[k] from the cell.
-    static int _planRound = -1, _next;
-    static readonly List<(float T, Vector3 Off, float Pick)> Plan = new();
 
     static GameObject _boltGo;
     static Mesh _boltMesh;
@@ -48,8 +46,8 @@ internal static class Storm
         Raining = Plugin.Rain.Value ? Sky.RainLevel : 0f;
         if (Raining > 0.01f) Rain(dt);
         Gusts(dt);
-        if (Plugin.Lightning.Value) Lightning(t);
         Bolt(t);
+        MiniFrame(t);
         Shocks_(t);
     }
 
@@ -58,20 +56,19 @@ internal static class Storm
     static void Rain(float dt)
     {
         var focus = View.Focus;
+        float t = Time.time;
         float half = Mathf.Clamp(View.Height * 0.6f, 8f, 30f);
-        var cell = Sky.Cell;
-        float rate = Raining * 3200f * (half * half) / (30f * 30f);
+        float rate = Thunder.RainNear(focus, half, t) * 3200f * (half * half) / (30f * 30f);
         _carry += rate * dt;
         int n = (int)_carry;
         _carry -= n;
-        n = Math.Min(n, Math.Max(0, Bits.Free - 300));
+        n = Math.Min(n, Math.Max(0, Bits.FreeWet - 200));
         var wind = Wind.Dir * (Wind.Strength * 3f + Sky.StormLevel * 2.5f);
         for (int i = 0; i < n; i++)
         {
             var at = focus + new Vector3((Rnd * 2f - 1f) * half, 0f, (Rnd * 2f - 1f) * half);
-            // Only under the storm: thinning out toward the cell's edge.
-            float d = (new Vector3(at.x - cell.x, 0f, at.z - cell.z)).magnitude;
-            if (d > Sky.CellRadius || Rnd > Mathf.Clamp01((Sky.CellRadius - d) / (Sky.CellRadius * 0.35f))) continue;
+            // Only under a storm, thinning out toward its edge.
+            if (Rnd > Thunder.RainAt(at, t)) continue;
             float fall = 8.5f + Rnd * 2f, h = 6f + Rnd * 4f;
             var vel = new Vector3(wind.x, -fall, wind.z) + new Vector3(Rnd - 0.5f, 0f, Rnd - 0.5f) * 0.3f;
             var land = at + new Vector3(vel.x, 0f, vel.z) * (h / fall);
@@ -103,36 +100,8 @@ internal static class Storm
 
     // ---- lightning ----
 
-    static void MakePlan()
-    {
-        _planRound = Sky.Round;
-        Plan.Clear();
-        _next = 0;
-        var rng = Sky.RandomFor(Sky.Round, 3);
-        float tt = 20f + (float)rng.NextDouble() * 15f;
-        while (tt < 600f)
-        {
-            float a = (float)rng.NextDouble() * Mathf.PI * 2f, d = Mathf.Sqrt((float)rng.NextDouble()) * Sky.CellRadius * 0.75f;
-            Plan.Add((tt, new Vector3(Mathf.Cos(a) * d, 0f, Mathf.Sin(a) * d), (float)rng.NextDouble()));
-            tt += 3f + (float)rng.NextDouble() * 9f;
-        }
-    }
-
-    static void Lightning(float t)
-    {
-        if (Sky.Kind != Kind.Storm) return;
-        if (_planRound != Sky.Round) MakePlan();
-        float age = t - Sky.RoundStart;
-        while (_next < Plan.Count && Plan[_next].T <= age)
-        {
-            var (_, off, pick) = Plan[_next++];
-            // Only once the storm is strong; a weaker storm lets every other planned strike go by.
-            if (Sky.StormLevel < 0.45f || (Sky.StormLevel < 0.75f && pick < 0.5f)) continue;
-            Strike(Sky.Cell + off, pick);
-        }
-    }
-
     public static void TestBolt(Vector3 at) => Strike(at, Rnd);
+    public static void StrikeAt(Vector3 at) => Strike(at, Rnd);
 
     // Lightning seeks the tallest thing near where it comes down: a building or a tree, else the ground or the sea.
     static void Strike(Vector3 at, float pick)
@@ -217,15 +186,16 @@ internal static class Storm
         }
         var cam = View.Cam;
         Vector3 camPos = cam != null ? (Vector3)cam.transform.position : hit + Vector3.up * 30f;
-        var top = hit + new Vector3((Rnd - 0.5f) * 6f, 22f + Rnd * 6f, (Rnd - 0.5f) * 6f);
+        // From the cloud base, high above the picture.
+        var top = new Vector3(hit.x + (Rnd - 0.5f) * 10f, Thunder.CloudBase - 2f - Rnd * 4f, hit.z + (Rnd - 0.5f) * 10f);
         var verts = new List<Vector3>();
         var tris = new List<int>();
-        var main = Jag(top, hit, 6, 1.6f);
+        var main = Jag(top, hit, 7, (top - hit).magnitude * 0.07f);
         Ribbon(main, 0.11f, camPos, verts, tris);
         int branches = 2 + (int)(pick * 3f);
         for (int b = 0; b < branches; b++)
         {
-            int from = 2 + R.Next(Math.Max(1, main.Count / 2));
+            int from = main.Count / 3 + R.Next(Math.Max(1, main.Count / 2));
             var start = main[from];
             var end = start + new Vector3((Rnd - 0.5f) * 8f, -(3f + Rnd * 6f), (Rnd - 0.5f) * 8f);
             Ribbon(Jag(start, end, 4, 0.9f), 0.05f, camPos, verts, tris);
@@ -297,6 +267,87 @@ internal static class Storm
         if (_flash.enabled != flash > 0f) _flash.enabled = flash > 0f;
     }
 
+    // ---- small lightning inside a twister ----
+
+    static GameObject _miniGo, _miniLightGo;
+    static Mesh _miniMesh;
+    static MeshRenderer _miniR;
+    static Light _miniLight;
+    static HDAdditionalLightData _miniHd;
+    static float _miniStart = -9f;
+
+    public static void MiniBolt(Vector3 a, Vector3 b)
+    {
+        if (_miniGo == null)
+        {
+            var paper = Ground.Paper();
+            if (paper == null) return;
+            _miniGo = new GameObject("dice-weather-twister-lightning");
+            Object.DontDestroyOnLoad(_miniGo);
+            _miniMesh = new Mesh { name = "dice-weather-twister-lightning" };
+            _miniMesh.MarkDynamic();
+            _miniGo.AddComponent<MeshFilter>().sharedMesh = _miniMesh;
+            _miniR = _miniGo.AddComponent<MeshRenderer>();
+            _miniR.sharedMaterial = paper;
+            _miniR.shadowCastingMode = ShadowCastingMode.Off;
+            var block = new MaterialPropertyBlock();
+            Bits.Glow(block, new Color(0.75f, 0.85f, 1f), 30f);
+            _miniR.SetPropertyBlock(block);
+            _miniLightGo = new GameObject("dice-weather-twister-flash");
+            Object.DontDestroyOnLoad(_miniLightGo);
+            _miniHd = _miniLightGo.AddHDLight(HDLightTypeAndShape.Point);
+            _miniLight = _miniLightGo.GetComponent<Light>();
+            _miniHd.color = new Color(0.75f, 0.84f, 1f);
+            _miniHd.range = 12f;
+            _miniHd.intensity = 0f;
+        }
+        var cam = View.Cam;
+        Vector3 camPos = cam != null ? (Vector3)cam.transform.position : a + Vector3.up * 30f;
+        var verts = new List<Vector3>();
+        var tris = new List<int>();
+        var main = Jag(a, b, 4, (b - a).magnitude * 0.18f);
+        Ribbon(main, 0.045f, camPos, verts, tris);
+        if (Rnd < 0.6f)
+        {
+            var start = main[main.Count / 2];
+            Ribbon(Jag(start, start + new Vector3((Rnd - 0.5f) * 3f, (Rnd - 0.5f) * 3f, (Rnd - 0.5f) * 3f), 3, 0.5f), 0.025f, camPos, verts, tris);
+        }
+        Fill(_miniMesh, verts, tris, camPos, a);
+        _miniStart = Time.time;
+        _miniR.enabled = true;
+        _miniLightGo.transform.position = (a + b) * 0.5f;
+        _miniLight.enabled = true;
+    }
+
+    static void MiniFrame(float t)
+    {
+        if (_miniR == null) return;
+        float age = t - _miniStart;
+        bool on = age < 0.07f || (age > 0.11f && age < 0.16f);
+        if (_miniR.enabled != on) _miniR.enabled = on;
+        float flash = age < 0.18f ? (on ? 1f : 0.3f) : 0f;
+        _miniHd.intensity = flash * FlashLumens * 0.12f;
+        if (_miniLight.enabled != flash > 0f) _miniLight.enabled = flash > 0f;
+    }
+
+    static void Fill(Mesh mesh, List<Vector3> verts, List<int> tris, Vector3 camPos, Vector3 at)
+    {
+        mesh.Clear();
+        var gv = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector3>(verts.Count);
+        for (int i = 0; i < verts.Count; i++) gv[i] = verts[i];
+        mesh.vertices = gv;
+        var norms = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector3>(verts.Count);
+        var nrm = (camPos - at).normalized;
+        for (int i = 0; i < verts.Count; i++) norms[i] = nrm;
+        mesh.normals = norms;
+        var uvs = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector2>(verts.Count);
+        var w = Cells.Uv(Cells.White);
+        for (int i = 0; i < verts.Count; i++) uvs[i] = w;
+        mesh.uv = uvs;
+        mesh.triangles = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<int>(tris.ToArray());
+        mesh.RecalculateBounds();
+    }
+
     // ---- a struck thing crackles ----
 
     static void Electrify(List<Renderer> rs, Bounds b)
@@ -362,7 +413,10 @@ internal static class Storm
         if (_flashGo != null) Object.Destroy(_flashGo);
         _boltGo = null; _boltMesh = null; _boltR = null; _flashGo = null; _flash = null; _flashHd = null;
         Raining = 0f;
-        _planRound = -1;
         Wind.Storm = 0f;
+        if (_miniGo != null) Object.Destroy(_miniGo);
+        if (_miniMesh != null) Object.Destroy(_miniMesh);
+        if (_miniLightGo != null) Object.Destroy(_miniLightGo);
+        _miniGo = null; _miniMesh = null; _miniR = null; _miniLightGo = null; _miniLight = null; _miniHd = null;
     }
 }

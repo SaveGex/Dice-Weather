@@ -13,6 +13,8 @@ internal static class Overcast
     static Color _origTint = Color.white;
     static float _origCloudiness, _nextFind, _level;
     static bool _have;
+    // The game's own cloud colour, before any storm darkened it (storm clouds start from it).
+    public static Color? OrigTint => _have ? _origTint : null;
     static readonly int Tint = Shader.PropertyToID("_ColorTint");
 
     static bool Find()
@@ -41,7 +43,7 @@ internal static class Overcast
         p.maskTransition = Mathf.Lerp(_orig.maskTransition, 0.45f, _level);
         p.windSpeed = _orig.windSpeed * (1f + _level * 1.5f);
         _clouds.parameters = p;
-        float dark = Mathf.Clamp01(Sky.StormLevel * 0.9f + Sky.RainLevel * 0.4f);
+        float dark = Mathf.Clamp01(Sky.StormLevel * 0.5f + Sky.RainLevel * 0.25f);
         if (_clouds.material != null) _clouds.material.SetColor(Tint, Color.Lerp(_origTint, new Color(0.45f, 0.48f, 0.55f, _origTint.a), dark));
         // Only rain and storms dim the sun; on a cloudy day it shines through the gaps and the clouds' shadows drift
         // over the islands.

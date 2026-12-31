@@ -1,5 +1,6 @@
 using System;
 using DiceKingdoms.Environment;
+using DiceKingdoms.Interface;
 using DiceModders.ModCore;
 using UnityEngine;
 
@@ -8,7 +9,10 @@ namespace Weather;
 // Day and night through the game's own day/night cycle (its sun, sky and night look): the clock follows the round.
 // The harvest begins in the morning, the disasters at midday, building in the afternoon and on into golden hour,
 // combat in the evening as night falls; the next harvest brings the dawn. The clock only ever runs forward, so night
-// turns into morning through the sunrise, never back through the evening. The hours come from the config.
+// turns into morning through the sunrise, never back through the evening. The hours come from the config. While the
+// dice of the harvest fill the screen, or the game swings the camera to the disasters, the clock waits, and so does
+// the phase's own course: when the picture is yours again the phase picks up from where it stood (after the dice, the
+// sunrise and the morning), so the changes are seen, not missed behind the interface.
 internal static class Day
 {
     public static float ForcedHour = -1f;
@@ -17,7 +21,11 @@ internal static class Day
     static float _clock = -1f;          // hours, always growing
     static float _gameTime, _gameTarget;
     static bool _driving;
-    static float _nextFind;
+    static float _nextFind, _nextHarvestLook;
+    static float _phaseSeen, _phaseMark = -1f;     // how long the current phase has been in view (not behind menus)
+    static HarvestInterface _harvest;
+    public static bool Busy { get; private set; }
+    public static float NightLevel { get; private set; }
 
     static DayNightCycle Cycle()
     {
@@ -29,9 +37,8 @@ internal static class Day
     }
 
     // The hour the round wants now.
-    static float Wanted(float t)
+    static float Wanted(float age)
     {
-        float age = t - Sky.PhaseStart;
         float harvest = Plugin.HarvestHour.Value, disasters = Plugin.DisastersHour.Value, build = Plugin.BuildHour.Value, combat = Plugin.CombatHour.Value;
         static float Toward(float from, float to, float age, float seconds) => Mathf.Lerp(from, to, Mathf.Clamp01(age / seconds));
         return Sky.Phase switch
@@ -57,19 +64,39 @@ internal static class Day
             _driving = true;
             if (_clock < 0f) _clock = ToHours(cycle.timeOfDay);
         }
-        float want = ForcedHour >= 0f ? ForcedHour : Wanted(t);
+        if (Sky.PhaseStart != _phaseMark) { _phaseMark = Sky.PhaseStart; _phaseSeen = 0f; }
+        Busy = ForcedHour < 0f && IsBusy(t);
+        if (!Busy) _phaseSeen += dt;
+        float want = ForcedHour >= 0f ? ForcedHour : Busy ? _clock % 24f : Wanted(_phaseSeen);
         // Forward only: the wanted hour on the clock's current day or the next.
         float day = Mathf.Floor(_clock / 24f) * 24f;
         float next = day + want;
         if (next < _clock - 0.05f) next += 24f;
         float gap = next - _clock;
-        // Small gaps ease; the night-to-morning jump runs as a quick sunrise (2.5 hours a second at most).
-        _clock += Mathf.Min(gap, Mathf.Clamp(gap * 0.6f, 0.08f, 2.5f) * dt);
+        // Small gaps ease; a long way round runs quickly through the dead of night (nothing changes there), slowly
+        // through the sunrise and the sunset (to be seen), and at 1.5 hours a second over the day.
+        float h0 = _clock % 24f;
+        float cap = h0 >= 20.2f || h0 < 4.6f ? 5f : (h0 >= 4.6f && h0 < 8f) || (h0 >= 16.8f && h0 < 20.2f) ? 0.8f : 1.5f;
+        _clock += Mathf.Min(gap, Mathf.Clamp(gap * 0.6f, 0.08f, cap) * dt);
         if (_clock > 1000f) _clock -= 960f;
         Hour = _clock % 24f;
+        NightLevel = 1f - Mathf.Clamp01((Hour - 5.2f) / 1.6f) * Mathf.Clamp01((19.6f - Hour) / 1.6f);
         float tod = ToCycle(Hour);
         cycle.timeOfDay = tod;
         cycle.targetTimeOfDay = tod;
+    }
+
+    // The dice of the harvest are on the screen, or the disasters have the camera.
+    static bool IsBusy(float t)
+    {
+        if (Sky.Phase == MatchPhase.Disasters) return true;
+        if (Sky.Phase != MatchPhase.Harvest) return false;
+        if (_harvest == null || t > _nextHarvestLook)
+        {
+            _nextHarvestLook = t + 1f;
+            _harvest = UnityEngine.Object.FindObjectOfType<HarvestInterface>();
+        }
+        return _harvest != null && _harvest.isActiveAndEnabled && _harvest.dicesHolder != null && _harvest.dicesHolder.gameObject.activeInHierarchy;
     }
 
     // The game's own night is only the sun going out under a bright sky, so the picture is toned here as well: warm at
@@ -98,6 +125,7 @@ internal static class Day
         if (!_driving) return;
         _driving = false;
         _clock = -1f;
+        NightLevel = 0f;
         if (_cycle == null) return;
         _cycle.targetTimeOfDay = _gameTarget;
         _cycle.timeOfDay = _gameTime;

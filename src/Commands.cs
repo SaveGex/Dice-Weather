@@ -65,6 +65,69 @@ internal static class Commands
                         Haze.TestHeight = a.Length > 1 ? float.Parse(a[1], Inv) : -1f;
                         Haze.TestBank = a.Length > 2 ? float.Parse(a[2], Inv) : -1f;
                         break;
+                    case "probe": Probe(); break;
+                    case "probe2": Probe2(); break;
+                    case "water": WaterInfo(); break;
+                    case "glass": Glass(); break;
+                    case "find":
+                    {
+                        // Game types that have a member with this name.
+                        var sb = new StringBuilder();
+                        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                        {
+                            if (!asm.GetName().Name.StartsWith("DiceKingdoms") && !asm.GetName().Name.StartsWith("Assembly-CSharp")) continue;
+                            Type[] types;
+                            try { types = asm.GetTypes(); } catch (System.Reflection.ReflectionTypeLoadException e) { types = e.Types.Where(x => x != null).ToArray(); }
+                            foreach (var ty in types)
+                                foreach (var mem in ty.GetMembers(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly))
+                                    if (mem.Name.IndexOf(arg, StringComparison.OrdinalIgnoreCase) >= 0) sb.AppendLine($"{ty.FullName}.{mem.Name} ({mem.MemberType})");
+                        }
+                        Directory.CreateDirectory(Dir);
+                        File.WriteAllText(Path.Combine(Dir, "find.txt"), sb.ToString());
+                        break;
+                    }
+                    case "ui":
+                    {
+                        // What the interface shows now and whether the game drives the camera, for each phase.
+                        var cm = Object.FindObjectOfType<DiceKingdoms.Interface.CameraMovement>();
+                        var sb = new StringBuilder($"phase {DiceModders.ModCore.ModCore.Match.Phase} cam enabled {cm?.enabled} focus {(cm != null && cm.focus.HasValue ? "set" : "none")} grabbed {cm?.grabbed}: ");
+                        foreach (var c in Object.FindObjectsOfType<Canvas>())
+                        {
+                            if (!c.isRootCanvas) continue;
+                            for (int i = 0; i < c.transform.childCount; i++)
+                            {
+                                var ch = c.transform.GetChild(i);
+                                if (ch.gameObject.activeInHierarchy) sb.Append($"{c.name}/{ch.name} ");
+                            }
+                        }
+                        Plugin.L.LogInfo(sb.ToString());
+                        break;
+                    }
+                    case "cam":
+                    {
+                        var cm = Object.FindObjectOfType<DiceKingdoms.Interface.CameraMovement>();
+                        if (cm == null) break;
+                        var keys = cm.pitchCurve != null ? string.Join(" ", cm.pitchCurve.keys.Select(k => $"({k.time:0.0},{k.value:0.0})")) : "";
+                        Plugin.L.LogInfo($"Camera heights {cm.minHeight}..{cm.maxHeight}, pitch curve {keys}, now at {View.Cam?.transform.position} looking {View.Cam?.transform.eulerAngles}, focus {View.Focus}");
+                        break;
+                    }
+                    case "members":
+                    {
+                        // Properties and methods of a game type, by its full name.
+                        Type type = null;
+                        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies()) { type = asm.GetType(arg); if (type != null) break; }
+                        var sb = new StringBuilder($"{arg}: {(type == null ? "not found" : type.AssemblyQualifiedName)}\n");
+                        if (type != null)
+                        {
+                            foreach (var pr in type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly))
+                                sb.AppendLine($"  property {pr.Name}: {pr.PropertyType.Name}");
+                            foreach (var m in type.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly))
+                                if (!m.Name.StartsWith("get_") && !m.Name.StartsWith("set_")) sb.AppendLine($"  method {m.Name}({string.Join(", ", m.GetParameters().Select(x => x.ParameterType.Name + " " + x.Name))})");
+                        }
+                        Directory.CreateDirectory(Dir);
+                        File.WriteAllText(Path.Combine(Dir, "members.txt"), sb.ToString());
+                        break;
+                    }
                     case "tornadoes":
                     {
                         var sb = new StringBuilder();
@@ -95,10 +158,51 @@ internal static class Commands
                         Haze.RemakeMask();
                         break;
                     case "bolt":
-                        if (a.Length > 0) Storm.FlashLumens = float.Parse(a[0], Inv);
+                        // bolt [shot name]: a strike at the view; with a name, a screenshot of it in the same breath.
                         Storm.TestBolt(View.Focus);
+                        if (a.Length > 0)
+                        {
+                            Directory.CreateDirectory(Dir);
+                            ScreenCapture.CaptureScreenshot(Path.Combine(Dir, a[0] + ".png"));
+                        }
                         break;
                     case "twister": Twister.Test(View.Focus, a.Length > 0 && a[0] == "sea"); break;
+                    case "cell":
+                        // cell [thunder|shower] [life seconds] [strikes] [age]: a storm over the view from its first moment.
+                        Thunder.Test(View.Focus, a.Length == 0 || a[0] != "shower", a.Length > 1 ? float.Parse(a[1], Inv) : 120f,
+                            a.Length > 2 ? int.Parse(a[2], Inv) : 6, a.Length > 3 ? float.Parse(a[3], Inv) : 0f, false);
+                        break;
+                    case "cells": Plugin.L.LogInfo(Thunder.Describe(Time.time)); break;
+                    case "wset":
+                    {
+                        // wset NAME VALUE: set a float on the sea's material straight away (test); wget NAME reads it.
+                        var wm = Thunder.WaterMat;
+                        if (wm != null && a.Length > 1) wm.SetFloat(a[0], float.Parse(a[1], Inv));
+                        if (wm != null && a.Length > 0) Plugin.L.LogInfo($"Water {a[0]} = {wm.GetFloat(a[0])}, foam colour {wm.GetColor("_FoamColor")}, foam scale {wm.GetFloat("_SeaFoamScale")}");
+                        break;
+                    }
+                    case "sea":
+                    {
+                        // sea KEY VALUE: tune the rough sea under storms.
+                        float v = a.Length > 1 ? float.Parse(a[1], Inv) : 0f;
+                        switch (a.Length > 0 ? a[0] : "")
+                        {
+                            case "amp": Thunder.SeaAmp = v; break;
+                            case "scale": Thunder.SeaScale = v; break;
+                            case "time": Thunder.SeaTime = v; break;
+                            case "foam": Thunder.FoamThr = v; break;
+                            case "foamscale": Thunder.FoamScale = v; break;
+                            case "foamtime": Thunder.FoamTime = v; break;
+                            case "dark": Thunder.SeaDark = v; break;
+                            case "lift": Thunder.SeaLift = v; break;
+                            case "sink": Thunder.SeaLandSink = v > 0f; break;
+                        }
+                        Thunder.SeaRetune();
+                        Plugin.L.LogInfo($"Storm sea: amp {Thunder.SeaAmp} scale {Thunder.SeaScale} time {Thunder.SeaTime} foam {Thunder.FoamThr} foamscale {Thunder.FoamScale} foamtime {Thunder.FoamTime} dark {Thunder.SeaDark} lift {Thunder.SeaLift} sink {Thunder.SeaLandSink}");
+                        break;
+                    }
+                    case "storms": Thunder.Clear(); break;
+                    case "lamps": if (a.Length > 0) Night.Lumens = float.Parse(a[0], Inv); break;
                     case "look":
                     {
                         var at = new Vector3(float.Parse(a[0], Inv), 0f, float.Parse(a[1], Inv));
@@ -186,6 +290,211 @@ internal static class Commands
         Directory.CreateDirectory(Dir);
         File.WriteAllText(Path.Combine(Dir, "env.txt"), sb.ToString());
         Plugin.L.LogInfo("Environment written.");
+    }
+
+    // Materials and shaders the game has loaded (to find a transparent one), the sea's material, the villagers' animators
+    // and what they carry, and the camera's limits.
+    static void Probe()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("== shaders");
+        foreach (var sh in Resources.FindObjectsOfTypeAll<Shader>()) sb.AppendLine($"  {sh.name} queue {sh.renderQueue}");
+        sb.AppendLine("== materials");
+        foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
+        {
+            if (m == null || m.shader == null) continue;
+            string surface = m.HasProperty("_SurfaceType") ? m.GetFloat("_SurfaceType").ToString(Inv) : "-";
+            sb.AppendLine($"  '{m.name}' shader '{m.shader.name}' queue {m.renderQueue} surface {surface}");
+        }
+        sb.AppendLine("== renderers with water/sea/ocean materials");
+        foreach (var r in Object.FindObjectsOfType<Renderer>())
+        {
+            var m = r.sharedMaterial;
+            if (m == null) continue;
+            string n = (m.name + " " + r.name).ToLowerInvariant();
+            if (!n.Contains("water") && !n.Contains("sea") && !n.Contains("ocean") && !n.Contains("wave")) continue;
+            sb.AppendLine($"  renderer '{r.name}' material '{m.name}' shader '{m.shader?.name}' bounds {r.bounds.center} {r.bounds.size}");
+            var sh = m.shader;
+            for (int i = 0; sh != null && i < sh.GetPropertyCount(); i++)
+            {
+                string pn = sh.GetPropertyName(i);
+                var pt = sh.GetPropertyType(i);
+                string val = pt switch
+                {
+                    UnityEngine.Rendering.ShaderPropertyType.Float or UnityEngine.Rendering.ShaderPropertyType.Range => m.GetFloat(pn).ToString(Inv),
+                    UnityEngine.Rendering.ShaderPropertyType.Color => m.GetColor(pn).ToString(),
+                    UnityEngine.Rendering.ShaderPropertyType.Vector => m.GetVector(pn).ToString(),
+                    _ => m.GetTexture(pn)?.name ?? "null",
+                };
+                if (pn.StartsWith("_") && (pn.Contains("Wave") || pn.Contains("wave") || pn.Contains("Foam") || pn.Contains("Speed") || pn.Contains("Height") || pn.Contains("Amp") || pn.Contains("Freq") || pn.Contains("Normal") || pn.Contains("Color") || pn.Contains("Scale") || pn.Contains("Choppy") || pn.Contains("Steep")))
+                    sb.AppendLine($"    {pn} ({pt}) = {val}");
+            }
+        }
+        sb.AppendLine("== villagers");
+        var seen = new System.Collections.Generic.HashSet<string>();
+        foreach (var iv in Object.FindObjectsOfType<DiceKingdoms.Interface.InhabitantVisual>())
+        {
+            string key = iv.name;
+            if (!seen.Add(key)) continue;
+            sb.AppendLine($"  '{iv.name}' at {iv.transform.position} walk {iv.walkSpeed} run {iv.runSpeed}");
+            foreach (var t in iv.GetComponentsInChildren<Transform>(true))
+            {
+                var comps = string.Join(",", t.GetComponents<Component>().Select(c => c.GetIl2CppType().Name));
+                sb.AppendLine($"    {t.name} [{comps}]");
+            }
+            var an = iv.animator;
+            if (an != null && an.runtimeAnimatorController != null)
+            {
+                sb.AppendLine($"    controller '{an.runtimeAnimatorController.name}' clips: {string.Join(", ", an.runtimeAnimatorController.animationClips.Select(c => c.name + " " + c.length.ToString("0.00", Inv)))}");
+                foreach (var p in an.parameters) sb.AppendLine($"    parameter {p.name} {p.type}");
+            }
+            foreach (var r in iv.GetComponentsInChildren<Renderer>(true))
+                sb.AppendLine($"    renderer '{r.name}' {r.GetIl2CppType().Name} material '{r.sharedMaterial?.name}'");
+        }
+        Directory.CreateDirectory(Dir);
+        File.WriteAllText(Path.Combine(Dir, "probe.txt"), sb.ToString());
+        Plugin.L.LogInfo("Probe written.");
+    }
+
+    // The game's clouds, the sea, the lights, the villagers and the interface state, for the storm and the night.
+    static void Probe2()
+    {
+        var sb = new StringBuilder();
+        var cl = Object.FindObjectOfType<DiceKingdoms.Environment.Clouds>();
+        if (cl != null)
+        {
+            object box = cl.parameters;
+            foreach (var f in box.GetType().GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance))
+                sb.AppendLine($"clouds.{f.Name} = {f.GetValue(box)}");
+            foreach (var pr in box.GetType().GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+                try { sb.AppendLine($"clouds.{pr.Name} = {pr.GetValue(box)}"); } catch (Exception) { }
+            var m = cl.cloudMesh;
+            sb.AppendLine($"cloud mesh '{m?.name}' bounds {m?.bounds.center} {m?.bounds.size} verts {m?.vertexCount}; material '{cl.material?.name}' shader '{cl.material?.shader?.name}' count {cl.matricesCount}");
+            var sh = cl.material?.shader;
+            for (int i = 0; sh != null && i < sh.GetPropertyCount(); i++) sb.AppendLine($"  cloud prop {sh.GetPropertyName(i)} {sh.GetPropertyType(i)}");
+            var mb = cl.matricesBuffer;
+            for (int i = 0; mb != null && i < Math.Min(6, cl.matricesCount); i++) sb.AppendLine($"  instance {i}: {mb[i]}");
+        }
+        foreach (var r in Object.FindObjectsOfType<Renderer>())
+        {
+            var m = r.sharedMaterial;
+            if (m == null || m.shader == null || !m.shader.name.Contains("Water")) continue;
+            sb.AppendLine($"WATER renderer '{r.name}' path {Where(r.transform)} material '{m.name}' bounds {r.bounds.center} {r.bounds.size}");
+            var sh = m.shader;
+            for (int i = 0; i < sh.GetPropertyCount(); i++)
+            {
+                string pn = sh.GetPropertyName(i); var pt = sh.GetPropertyType(i);
+                string val = pt switch
+                {
+                    UnityEngine.Rendering.ShaderPropertyType.Float or UnityEngine.Rendering.ShaderPropertyType.Range => m.GetFloat(pn).ToString(Inv),
+                    UnityEngine.Rendering.ShaderPropertyType.Color => m.GetColor(pn).ToString(),
+                    UnityEngine.Rendering.ShaderPropertyType.Vector => m.GetVector(pn).ToString(),
+                    _ => m.GetTexture(pn)?.name ?? "null",
+                };
+                sb.AppendLine($"    {pn} ({pt}) = {val}");
+            }
+        }
+        sb.AppendLine("== lights");
+        foreach (var l in Object.FindObjectsOfType<Light>())
+        {
+            var hd = l.GetComponent<UnityEngine.Rendering.HighDefinition.HDAdditionalLightData>();
+            sb.AppendLine($"  light '{l.name}' path {Where(l.transform)} type {l.type} enabled {l.enabled} intensity {hd?.intensity} range {hd?.range} colour {l.color} vol {hd?.volumetricDimmer} shadows {l.shadows}");
+        }
+        sb.AppendLine("== particle systems");
+        foreach (var ps in Object.FindObjectsOfType<ParticleSystem>()) sb.AppendLine($"  ps '{ps.name}' path {Where(ps.transform)} playing {ps.isPlaying} count {ps.particleCount}");
+        sb.AppendLine("== emissive renderers");
+        int shown = 0;
+        foreach (var r in Object.FindObjectsOfType<MeshRenderer>())
+        {
+            var m = r.sharedMaterial;
+            if (m == null || !m.HasProperty("_EmissionFactor")) continue;
+            float ef = m.GetFloat("_EmissionFactor");
+            if (ef <= 0.001f || shown++ > 40) continue;
+            sb.AppendLine($"  '{r.name}' path {Where(r.transform)} material '{m.name}' emission {ef} tint {m.GetColor("_EmissionTint")}");
+        }
+        Directory.CreateDirectory(Dir);
+        File.WriteAllText(Path.Combine(Dir, "probe2.txt"), sb.ToString());
+        Plugin.L.LogInfo("Probe 2 written.");
+    }
+
+    static void Props(StringBuilder sb, Material m)
+    {
+        var sh = m?.shader;
+        sb.AppendLine($"material '{m?.name}' shader '{sh?.name}' queue {m?.renderQueue} keywords {string.Join(" ", m?.shaderKeywords ?? new string[0])}");
+        for (int i = 0; sh != null && i < sh.GetPropertyCount(); i++)
+        {
+            string pn = sh.GetPropertyName(i); var pt = sh.GetPropertyType(i);
+            string val = pt switch
+            {
+                UnityEngine.Rendering.ShaderPropertyType.Float or UnityEngine.Rendering.ShaderPropertyType.Range => m.GetFloat(pn).ToString(Inv),
+                UnityEngine.Rendering.ShaderPropertyType.Color => m.GetColor(pn).ToString(),
+                UnityEngine.Rendering.ShaderPropertyType.Vector => m.GetVector(pn).ToString(),
+                _ => m.GetTexture(pn)?.name ?? "null",
+            };
+            sb.AppendLine($"    {pn} ({pt}) = {val}");
+        }
+    }
+
+    static void WaterInfo()
+    {
+        var sb = new StringBuilder();
+        foreach (var r in Object.FindObjectsOfType<MeshRenderer>())
+        {
+            var m = r.sharedMaterial;
+            if (m == null || m.shader == null) continue;
+            string sn = m.shader.name;
+            if (sn.Contains("Water"))
+            {
+                var mf = r.GetComponent<MeshFilter>();
+                var mesh = mf?.sharedMesh;
+                var t = r.transform;
+                sb.AppendLine($"water '{r.name}' pos {t.position} rot {t.eulerAngles} scale {t.lossyScale} mesh '{mesh?.name}' verts {mesh?.vertexCount} local bounds {mesh?.bounds.center} {mesh?.bounds.size} readable {mesh?.isReadable}");
+                if (mesh != null && mesh.isReadable)
+                {
+                    var v = mesh.vertices; var uv = mesh.uv;
+                    for (int i = 0; i < Math.Min(6, v.Length); i++) sb.AppendLine($"  v{i} {v[i]} uv {(uv.Length > i ? uv[i].ToString() : "-")}");
+                    sb.AppendLine($"  colours {mesh.colors.Length} uv2 {mesh.uv2.Length}");
+                }
+            }
+        }
+        foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
+            if (m != null && (m.name == "Silhouette Object" || m.name == "Windy-Trees")) Props(sb, m);
+        Directory.CreateDirectory(Dir);
+        File.WriteAllText(Path.Combine(Dir, "water.txt"), sb.ToString());
+    }
+
+    // Test cards of glassy water in three ways, in a row at the view's centre, to see which the game can draw.
+    static readonly System.Collections.Generic.List<GameObject> _glass = new();
+    static void Glass()
+    {
+        foreach (var g in _glass) if (g != null) Object.Destroy(g);
+        _glass.Clear();
+        var at = View.Focus;
+        Ground.Height(at, out float gy, out _);
+        var mats = new System.Collections.Generic.List<Material>();
+        mats.Add(Water.Glass());
+        var unlit = Shader.Find("HDRP/Unlit");
+        if (unlit != null) { var u = new Material(unlit); Water.Transparent(u); u.SetColor("_UnlitColor", new Color(0.8f, 0.9f, 1f, 0.35f)); mats.Add(u); }
+        foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
+            if (m != null && m.name == "Silhouette Object") { mats.Add(new Material(m)); break; }
+        for (int i = 0; i < mats.Count; i++)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(go.GetComponent<Collider>());
+            go.name = "dice-weather-glass-" + i;
+            go.transform.position = new Vector3(at.x - 3f + i * 3f, gy + 1.5f, at.z);
+            go.transform.localScale = new Vector3(1.6f, 2.4f, 1.6f);
+            go.GetComponent<MeshRenderer>().sharedMaterial = mats[i];
+            _glass.Add(go);
+        }
+        Plugin.L.LogInfo($"Glass test: {mats.Count} cards at {at}: {string.Join(", ", mats.Select(m => m.shader.name + " q" + m.renderQueue))}.");
+    }
+
+    static string Where(Transform t)
+    {
+        var parts = new System.Collections.Generic.List<string>();
+        for (int i = 0; t != null && i < 6; i++, t = t.parent) parts.Insert(0, t.name);
+        return string.Join("/", parts);
     }
 
     static void Profile(StringBuilder sb, string what, Volume v)

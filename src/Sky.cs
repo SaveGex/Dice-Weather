@@ -11,9 +11,8 @@ internal enum Kind { Clear, Cloudy, Fog, Rain, Storm }
 
 // The weather of every round comes from the map and the round number alone, so every player with the mod sees the same
 // fog and the same storm at the same time without a word sent over the network. Within a round it follows the phases:
-// fog is thickest in the morning (harvest) and thins while you build; a storm gathers during the disasters and is at its
-// height while you build. A storm is a cell some 30 units across that drifts over the map with the wind: it may pass
-// over your island or miss it.
+// fog is thickest in the morning (harvest) and thins while you build. Storms and showers are cells of their own (see
+// Thunder): each gathers somewhere, drifts with the wind, rains and dies away, so it may pass over your island or miss it.
 internal static class Sky
 {
     public static bool InMatch;
@@ -29,11 +28,7 @@ internal static class Sky
     public static int Seed { get; private set; }
     public static bool Winter { get; private set; }
 
-    // The storm cell: where it starts at the beginning of the round and how it drifts.
-    public static Vector3 CellStart, CellVelocity;
     public static Vector3 Drift = Vector3.right;     // the round's prevailing wind, the same for everyone
-    public const float CellRadius = 32f;
-    public static Vector3 Cell => CellStart + CellVelocity * (Time.time - RoundStart);
 
     static string _forced;
     static float _forcedStrength;
@@ -75,6 +70,8 @@ internal static class Sky
         Plugin.Try("fog off", Haze.Restore);
         Plugin.Try("clouds off", Overcast.Restore);
         Plugin.Try("storm off", Storm.Clear);
+        Plugin.Try("storms off", Thunder.Clear);
+        Plugin.Try("night off", Night.Restore);
         Plugin.Try("twister off", Twister.Clear);
         Plugin.Try("bits off", Bits.Clear);
         _effectsOn = false;
@@ -89,13 +86,15 @@ internal static class Sky
         {
             Kind = k;
             Strength = _forcedStrength;
-            if (k is Kind.Rain or Kind.Storm) { CellStart = View.Focus; CellVelocity = Wind.Dir * 0.15f; RoundStart = Time.time; }
+            // A storm or a shower right over the view, already grown.
+            if (k == Kind.Storm) Thunder.Test(View.Focus, true, 170f, 10, 50f, false);
+            if (k == Kind.Rain) Thunder.Test(View.Focus, false, 120f, 0, 35f, false);
             Plugin.L.LogInfo($"Weather forced: {Kind} {Strength:0.00}.");
         }
         else if (kind == null && Round > 0) Plan(Round);
     }
 
-    public static string Describe() => $"round {Round}, {Kind} {Strength:0.00} now {Level:0.00}, phase {Phase}, hour {Day.Hour:0.0}, fog {Haze.Amount:0.00}, rain {Storm.Raining:0.00}, bits {Bits.Alive}, twister {Twister.Active}";
+    public static string Describe() => $"round {Round}, {Kind} {Strength:0.00} now {Level:0.00}, phase {Phase}, hour {Day.Hour:0.0}, fog {Haze.Amount:0.00}, rain {Storm.Raining:0.00}, bits {Bits.Alive}, twister {Twister.Active}; {Thunder.Describe(Time.time)}";
 
     // Same on every computer: island names and where they lie.
     static void MapSeed()
@@ -144,15 +143,12 @@ internal static class Sky
         while (k < w.Length - 1 && pick > w[k]) { pick -= w[k]; k++; }
         Kind = (Kind)k;
         Strength = Kind == Kind.Clear ? 0f : 0.55f + 0.45f * (float)rng.NextDouble();
-        // The storm comes in from one side of the map and crosses it downwind.
+        // The round's wind: storms drift with it.
         float a = (float)rng.NextDouble() * Mathf.PI * 2f;
-        var dir = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a));
-        CellStart = MapCentre - dir * (MapRadius * (0.5f + 0.4f * (float)rng.NextDouble())) + new Vector3((float)rng.NextDouble() - 0.5f, 0f, (float)rng.NextDouble() - 0.5f) * 30f;
-        CellVelocity = dir * (0.25f + 0.2f * (float)rng.NextDouble());
-        Drift = dir;
+        Drift = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a));
         Wind.Base = a;
-        Twister.Plan(turn, Kind == Kind.Storm, rng);
         Plugin.L.LogInfo($"Round {turn}: {Kind} {Strength:0.00}{(Winter ? " (winter)" : "")}.");
+        Thunder.Plan(turn, Kind, Winter);
     }
 
     // With Dice Seasons installed, winter brings its snow: then the weather has no rain.
@@ -207,7 +203,9 @@ internal static class Sky
         _effectsOn = true;
         float target = (_forced != null ? 1f : Envelope(t)) * Strength;   // a forced preview is at its height at once
         Level = Mathf.MoveTowards(Level, target, dt * (_forced != null ? 0.3f : 0.06f));
-        Day.Frame(dt, t); Driver.Lap(2);
+        Day.Frame(dt, t);
+        Night.Frame(dt, t); Driver.Lap(2);
+        Thunder.Frame(dt, t);
         Haze.Frame(dt, t); Driver.Lap(3);
         Overcast.Frame(dt, t);
         Storm.Frame(dt, t);
@@ -215,8 +213,8 @@ internal static class Sky
         Twister.Frame(dt, t); Driver.Lap(5);
     }
 
-    public static float FogLevel => Kind == Kind.Fog ? Level : Kind is Kind.Rain or Kind.Storm ? Level * 0.25f : Kind == Kind.Cloudy ? Level * 0.15f : 0f;
-    public static float CloudLevel => Kind switch { Kind.Cloudy => Level * 0.7f, Kind.Rain => Level * 0.85f, Kind.Storm => Level, Kind.Fog => Level * 0.3f, _ => 0f };
-    public static float RainLevel => Winter ? 0f : Kind switch { Kind.Rain => Level * 0.7f, Kind.Storm => Level, _ => 0f };
-    public static float StormLevel => Kind == Kind.Storm ? Level : 0f;
+    public static float FogLevel => Mathf.Max(Kind == Kind.Fog ? Level : Kind == Kind.Cloudy ? Level * 0.15f : 0f, Thunder.RainHere * 0.25f);
+    public static float CloudLevel => Mathf.Max(Kind switch { Kind.Cloudy => Level * 0.7f, Kind.Rain => Level * 0.6f, Kind.Storm => Level * 0.7f, Kind.Fog => Level * 0.3f, _ => 0f }, Thunder.DarkHere);
+    public static float RainLevel => Winter ? 0f : Thunder.RainHere;
+    public static float StormLevel => Thunder.DarkHere;
 }

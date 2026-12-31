@@ -16,7 +16,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string Id = "dicekingdoms.weather", Number = "0.1.0";
     internal static ManualLogSource L;
-    internal static ConfigEntry<bool> TestCommands, AutoUpdate, DayNight, Fog, Clouds, Rain, Lightning, Gusts, Twisters;
+    internal static ConfigEntry<bool> TestCommands, AutoUpdate, DayNight, Fog, Clouds, Rain, Lightning, Gusts, Twisters, StormSea, NightLights, NightMist;
     internal static ConfigEntry<float> FogMax, Storminess, HarvestHour, DisastersHour, BuildHour, CombatHour;
     // Plan B: one key turns every effect off at once, in the middle of a match.
     internal static bool AllOff;
@@ -34,11 +34,14 @@ public sealed class Plugin : BasePlugin
         CombatHour = Config.Bind("DayAndNight", "CombatHour", 19.5f, "Hour of the day when combat begins; night falls while it goes on, and dawn comes with the next harvest.");
         Fog = Config.Bind("Effects", "Fog", true, "Fog banks that drift in now and then, thickest in the morning.");
         FogMax = Config.Bind("Effects", "FogMaxDensity", 0.6f, new ConfigDescription("How thick the fog may get: 0 none, 1 thick enough to hide much of an island.", new AcceptableValueRange<float>(0f, 1f)));
-        Clouds = Config.Bind("Effects", "StormClouds", true, "Rain and storms darken the picture and dim the sun; the game's clouds thicken.");
-        Rain = Config.Bind("Effects", "Rain", true, "Rain under storm clouds, glinting, with splashes on the ground and the sea.");
+        Clouds = Config.Bind("Effects", "StormClouds", true, "Storm clouds: a towering dark cloud for each storm (seen when the camera is far out), the picture darkening under it, the game's clouds thickening.");
+        Rain = Config.Bind("Effects", "Rain", true, "Rain under storms: clear glinting drops with splashes, and a grey curtain of rain under the cloud.");
+        StormSea = Config.Bind("Effects", "StormSea", true, "Rougher, darker sea with white horses under a storm.");
         Lightning = Config.Bind("Effects", "Lightning", true, "Lightning from storms; a struck tree or building crackles with sparks for a moment (nothing is harmed).");
         Gusts = Config.Bind("Effects", "Gusts", true, "Strong gusts ahead of a storm.");
-        Twisters = Config.Bind("Effects", "Twisters", true, "Now and then a tornado crosses the map, or a waterspout over the sea.");
+        Twisters = Config.Bind("Effects", "Twisters", true, "Now and then a strong storm drops a tornado onto the land, or a waterspout onto the sea.");
+        NightLights = Config.Bind("Effects", "NightLights", true, "At night the windows glow brighter and the houses nearest the view cast warm light around them.");
+        NightMist = Config.Bind("Effects", "NightMist", true, "A low mist at night, in which the lights glow.");
         Storminess = Config.Bind("Effects", "Storminess", 1f, new ConfigDescription("How often bad weather comes: 0 never, 1 normal, 2 often.", new AcceptableValueRange<float>(0f, 2f)));
         TestCommands = Config.Bind("Debug", "TestCommands", false, "Runs the lines written to BepInEx/cache/weather/cmd.txt (weather previews, screenshots, probes). For tuning and testing only.");
         AutoUpdate = Config.Bind("Updates", "AutoUpdate", true, "Looks for a newer version on GitHub when the game starts and puts it in place for the next start.");

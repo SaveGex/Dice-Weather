@@ -11,12 +11,13 @@ namespace Weather;
 
 internal enum BitKind : byte { None, Drop, Splash, Spark, Chip, Orbit, Spray }
 
-// Every small moving thing of the weather in two meshes rebuilt each frame in managed code: one lit like the islands'
-// paper (rain, splashes, debris, spray) and one that glows (sparks). Rain drops are streaks along their fall, turned to
-// face the camera; the rest are little cards tumbling about.
+// Every small moving thing of the weather in three meshes rebuilt each frame in managed code: one lit like the islands'
+// paper (debris, spray), one of clear glassy water (rain drops and their splashes, catching the light) and one that
+// glows (sparks). Rain drops are streaks along their fall, turned to face the camera; the rest are little cards tumbling
+// about.
 internal static class Bits
 {
-    const int MaxLit = 6000, MaxGlow = 600;
+    const int MaxLit = 3000, MaxWet = 6000, MaxGlow = 600;
 
     struct P
     {
@@ -46,7 +47,7 @@ internal static class Bits
         public Pool(int max) { Max = max; Ps = new P[max]; V = new Vector3[max * 4]; N = new Vector3[max * 4]; Uv = new Vector2[max * 4]; }
     }
 
-    static Pool _lit, _glow;
+    static Pool _lit, _wet, _glow;
     static bool _broken;
     static readonly System.Random R = new();
     static readonly Vector3 Away = new(0f, -9999f, 0f);
@@ -54,7 +55,7 @@ internal static class Bits
     static MaterialPropertyBlock _glowBlock;
     static readonly int ColourPalette = Shader.PropertyToID("_ColorPalette"), EmissionPalette = Shader.PropertyToID("_EmissionPalette"),
         EmissionTint = Shader.PropertyToID("_EmissionTint"), EmissionFactor = Shader.PropertyToID("_EmissionFactor");
-    public static int Alive => (_lit?.Alive ?? 0) + (_glow?.Alive ?? 0);
+    public static int Alive => (_lit?.Alive ?? 0) + (_wet?.Alive ?? 0) + (_glow?.Alive ?? 0);
     static float Rnd => (float)R.NextDouble();
 
     // An 8x8 palette of white, for things that glow.
@@ -79,9 +80,9 @@ internal static class Bits
         block.SetFloat(EmissionFactor, factor);
     }
 
-    static Pool Make(int max, string name, bool glow)
+    static Pool Make(int max, string name, bool glow, Material material = null)
     {
-        var paper = Ground.Paper();
+        var paper = material ?? Ground.Paper();
         if (paper == null) return null;
         var p = new Pool(max);
         p.Go = new GameObject(name);
@@ -127,23 +128,27 @@ internal static class Bits
         {
             _lit = Make(MaxLit, "dice-weather-bits", false);
             _glow = Make(MaxGlow, "dice-weather-sparks", true);
-            return _lit != null && _glow != null;
+            // Clear water if the game can draw it, else the paper (white streaks) as before.
+            var glass = Water.Glass();
+            _wet = Make(MaxWet, "dice-weather-rain", false, glass) ?? Make(MaxWet, "dice-weather-rain", false);
+            return _lit != null && _glow != null && _wet != null;
         }
         catch (Exception e) { _broken = true; Plugin.Report("bits mesh", e); return false; }
     }
 
     public static void Clear()
     {
-        foreach (var p in new[] { _lit, _glow })
+        foreach (var p in new[] { _lit, _wet, _glow })
         {
             if (p == null) continue;
             if (p.Go != null) Object.Destroy(p.Go);
             if (p.Mesh != null) Object.Destroy(p.Mesh);
         }
-        _lit = _glow = null;
+        _lit = _wet = _glow = null;
     }
 
     public static int Free => _lit?.Free.Count ?? MaxLit;
+    public static int FreeWet => _wet?.Free.Count ?? MaxWet;
 
     static int Take(Pool pool, BitKind kind, Vector3 pos, Vector3 vel, byte cell, float size, float life)
     {
@@ -163,15 +168,22 @@ internal static class Bits
     public static void Drop(Vector3 pos, Vector3 vel, float groundY)
     {
         if (!Ready()) return;
-        int i = Take(_lit, BitKind.Drop, pos, vel, Cells.White, 0.022f + Rnd * 0.01f, 3f);
-        if (i >= 0) _lit.Ps[i].GroundY = groundY;
+        int i = Take(_wet, BitKind.Drop, pos, vel, Cells.White, 0.026f + Rnd * 0.012f, 3f);
+        if (i >= 0) _wet.Ps[i].GroundY = groundY;
     }
 
     public static void Splash(Vector3 pos, bool water)
     {
         if (!Ready()) return;
-        int i = Take(_lit, BitKind.Splash, pos + Vector3.up * 0.015f, Vector3.zero, Cells.White, water ? 0.05f : 0.035f, 0.22f);
-        if (i >= 0) _lit.Ps[i].Rot = Quaternion.identity;
+        int i = Take(_wet, BitKind.Splash, pos + Vector3.up * 0.015f, Vector3.zero, Cells.White, water ? 0.06f : 0.04f, 0.25f);
+        if (i >= 0) _wet.Ps[i].Rot = Quaternion.identity;
+    }
+
+    // A droplet thrown up where a drop lands.
+    static void Bounce(Vector3 at, bool water)
+    {
+        int i = Take(_wet, BitKind.Spray, at + Vector3.up * 0.02f, new Vector3((Rnd - 0.5f) * 0.8f, 0.8f + Rnd * 0.8f, (Rnd - 0.5f) * 0.8f), Cells.White, 0.012f + Rnd * 0.01f, 0.5f);
+        if (i >= 0) _wet.Ps[i].GroundY = at.y;
     }
 
     public static void Spark(Vector3 pos, Vector3 vel, float life = 0.35f)
@@ -186,10 +198,10 @@ internal static class Bits
         Take(_lit, BitKind.Chip, pos, vel, cell, size, life);
     }
 
-    public static void Spray(Vector3 pos, Vector3 vel, float size)
+    public static void Spray(Vector3 pos, Vector3 vel, float size, float life = -1f)
     {
         if (!Ready()) return;
-        Take(_lit, BitKind.Spray, pos, vel, Cells.White, size, 1.2f + Rnd * 0.8f);
+        Take(_lit, BitKind.Spray, pos, vel, Cells.White, size, life > 0f ? life : 1.2f + Rnd * 0.8f);
     }
 
     // Debris caught in a twister: it circles the funnel, climbing, and is flung out at the top.
@@ -208,6 +220,7 @@ internal static class Bits
         var cam = View.Cam;
         Vector3 camPos = cam != null ? (Vector3)cam.transform.position : Vector3.up * 30f;
         Step(_lit, dt, t, camPos);
+        Step(_wet, dt, t, camPos);
         Step(_glow, dt, t, camPos);
     }
 
@@ -233,6 +246,8 @@ internal static class Bits
                         var at = new Vector3(p.Pos.x, p.GroundY, p.Pos.z);
                         Kill(pool, i);
                         if (R.Next(3) == 0) Splash(at, water);
+                        // Now and then a drop bounces up in a few droplets.
+                        if (R.Next(14) == 0 && pool.Free.Count > 50) for (int d = 0; d < 2; d++) Bounce(at, water);
                         continue;
                     }
                     // A streak from where the drop was a moment ago to where it is, facing the camera.
@@ -240,7 +255,8 @@ internal static class Bits
                     var along = p.Pos - tail;
                     var side = Vector3.Cross(along, p.Pos - camPos).normalized * p.Size;
                     pool.V[b] = tail - side; pool.V[b + 1] = tail + side; pool.V[b + 2] = p.Pos + side; pool.V[b + 3] = p.Pos - side;
-                    var n = (camPos - p.Pos).normalized;
+                    // Tilted up toward the sky, so the drop mirrors the bright sky and glints.
+                    var n = ((camPos - p.Pos).normalized + Vector3.up * 0.7f).normalized;
                     pool.N[b] = pool.N[b + 1] = pool.N[b + 2] = pool.N[b + 3] = n;
                     continue;
                 }

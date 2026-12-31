@@ -28,6 +28,7 @@ internal static class Haze
     static HDAdditionalCameraData _camData;
     static bool _camWasCustom, _camChanged;
     public static float TestMfp = -1f, TestHeight = -1f, TestBank = -1f;
+    public static bool VolumetricsOn => _camChanged;
 
     static void Volumetrics(bool on)
     {
@@ -202,12 +203,19 @@ internal static class Haze
 
     public static void Frame(float dt, float t)
     {
-        float want = Plugin.Fog.Value ? Sky.FogLevel * Plugin.FogMax.Value : 0f;
+        float want = Mathf.Max(Plugin.Fog.Value ? Sky.FogLevel * Plugin.FogMax.Value : 0f, Night.MistAmount);
         Amount = Mathf.MoveTowards(Amount, want, dt * 0.05f);
         float gloom = Plugin.Clouds.Value ? Mathf.Clamp01(Sky.StormLevel * 0.42f + Sky.RainLevel * 0.12f + Sky.CloudLevel * 0.06f) : 0f;
+        // The gloom is under the storm: with the camera up among the cloud tops, in the sun, much less of it.
+        var camNow = View.Cam;
+        float camY = camNow != null ? ((Vector3)camNow.transform.position).y : 40f;
+        gloom *= 1f - 0.7f * Mathf.Clamp01((camY - Thunder.CloudBase + 6f) / 30f);
         _gloom = Mathf.MoveTowards(_gloom, gloom, dt * 0.04f);
         bool banks = Sky.Kind == Kind.Fog && Amount > 0.001f || TestBank > 0f;
-        if (Amount <= 0.001f && _gloom <= 0.001f && TestMfp < 0f && !banks && !Day.Toning)
+        // Volumetric fog (a couple of milliseconds) only when something needs it: fog banks, the curtains of rain under
+        // storms, a twister's murk, the night mist that the lights glow in.
+        bool vol = banks || Thunder.NeedVolumetrics || Night.WantsMist;
+        if (Amount <= 0.001f && _gloom <= 0.001f && TestMfp < 0f && !vol && !Day.Toning)
         {
             if (_volume != null) _volume.weight = 0f;
             HideBanks();
@@ -219,15 +227,14 @@ internal static class Haze
         // in the numbers.
         _volume.weight = 1f;
         _fog.meanFreePath.value = TestMfp > 0f ? TestMfp : 1f / Mathf.Lerp(1f / 2000f, 1f / 16f, Amount);
-        _fog.maximumHeight.value = TestHeight > 0f ? TestHeight : Mathf.Lerp(2f, 6f, Amount);
+        _fog.maximumHeight.value = TestHeight > 0f ? TestHeight : Mathf.Lerp(2f, 6f, Amount) * (1f - 0.35f * Night.Level);
         // Volumetric fog is only worked out this far from the camera: far enough to reach past the islands in view.
         var cam = View.Cam;
         float reach = cam != null ? ((Vector3)cam.transform.position - View.Focus).magnitude : 80f;
         _fog.depthExtent.value = Mathf.Clamp(reach * 1.6f, 64f, 600f);
         var tone = Day.Tone();
         _gain.gain.value = new Vector4(tone.x * (1f - _gloom * 0.1f), tone.y * (1f - _gloom * 0.05f), tone.z * (1f + _gloom * 0.03f), tone.w - _gloom * (1f + tone.w));
-        // Banks (and the volumetric fog they need, which costs a couple of milliseconds) only on a foggy day.
-        Volumetrics(banks);
+        Volumetrics(vol);
         if (!banks) { HideBanks(); return; }
         if (_bankRound != Sky.Round || Banks.Count == 0) PlaceBanks();
         var drift = Sky.Drift * (0.35f * (t - Sky.RoundStart));
