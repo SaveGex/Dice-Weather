@@ -16,14 +16,14 @@ internal static class Fires
     sealed class Blaze
     {
         public Vector3 At;
-        public float Heat, Fade, Want, Phase, Flare, NextFlare, Emit;
+        public float Heat, Fade, Want, Phase, Flare, NextFlare, Emit, LitFade;
         public bool Seen, Lit, Shadow;
         public GameObject Go;
         public Light L;
         public HDAdditionalLightData Hd;
     }
 
-    const int MaxLit = 10, MaxShadows = 3;
+    const int MaxLit = 16, MaxShadows = 3;
     public static float Lumens = 260f;            // test command firelm N
     static readonly List<Blaze> Blazes = new();
     static readonly List<(Vector3 At, float Heat)> Found = new();
@@ -60,9 +60,13 @@ internal static class Fires
                     Bits.Ember(b.At + new Vector3((Rnd - 0.5f) * 0.2f, 0.15f + Rnd * 0.15f, (Rnd - 0.5f) * 0.2f),
                         new Vector3((Rnd - 0.5f) * 0.8f, 1.1f + Rnd * 1.1f, (Rnd - 0.5f) * 0.8f), 1.2f + Rnd * 0.8f);
             }
-            if (!b.Lit || b.Hd == null) continue;
+            if (b.Hd == null || b.Go == null) continue;
+            // A light given up (off the screen, or more fires than lights) fades out rather than going out at once.
+            b.LitFade = Mathf.MoveTowards(b.LitFade, b.Lit ? 1f : 0f, dt * 2.5f);
+            if (b.LitFade <= 0f) { if (b.Go.activeSelf) b.Go.SetActive(false); continue; }
+            if (!b.Go.activeSelf) b.Go.SetActive(true);
             float n = Noise.Perlin(t * 6.5f, b.Phase) * 0.6f + Noise.Perlin(t * 15f, b.Phase + 3.7f) * 0.4f;
-            b.Hd.intensity = Lumens * b.Heat * (0.45f + 0.55f * dark) * (0.55f + 0.8f * n) * (1f + b.Flare * 0.9f) * b.Fade;
+            b.Hd.intensity = Lumens * b.Heat * (0.45f + 0.55f * dark) * (0.55f + 0.8f * n) * (1f + b.Flare * 0.9f) * b.Fade * b.LitFade;
             // The light dances a little with the flames, so the shadows move.
             b.Go.transform.position = b.At + new Vector3((Noise.Perlin(t * 2.7f, b.Phase + 9f) - 0.5f) * 0.12f, 0.32f + 0.08f * n, (Noise.Perlin(t * 2.9f, b.Phase + 21f) - 0.5f) * 0.12f);
         }
@@ -116,17 +120,22 @@ internal static class Fires
             best.At = at; best.Heat = heat; best.Seen = true; best.Want = 1f;
         }
         foreach (var b in Blazes) if (!b.Seen) b.Want = 0f;
-        // Lights for the nearest fires in view, shadows for the nearest of those.
+        // Lights for the fires whose light reaches the screen, the hottest and most central first (one lit already keeps
+        // its light against one about as good), shadows for the first few of those.
         var cam = View.Cam;
         if (cam == null) return;
-        Vector3 camPos = cam.transform.position;
+        float perUnit = 1f / (2f * MathF.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad)), aspect = Mathf.Max(0.1f, cam.aspect);
         Order.Clear();
         foreach (var b in Blazes)
         {
             if (b.Want <= 0f && b.Fade <= 0f) continue;
             Vector3 vp = cam.WorldToViewportPoint(b.At);
-            if (vp.z <= 0f || vp.x < -0.2f || vp.x > 1.2f || vp.y < -0.2f || vp.y > 1.2f) { Light(b, false, false); continue; }
-            Order.Add(((b.At - camPos).sqrMagnitude, b));
+            float r = vp.z > 0.05f ? (3.2f + 1.3f * b.Heat) * perUnit / vp.z : 1f;
+            if (vp.z <= 0f || vp.x < -r / aspect || vp.x > 1f + r / aspect || vp.y < -r || vp.y > 1f + r) { Light(b, false, false); continue; }
+            float centre = 2f * Mathf.Max(Mathf.Abs(vp.x - 0.5f), Mathf.Abs(vp.y - 0.5f));
+            float worth = (0.3f + b.Heat) * (0.15f + 0.85f * (1f - Mathf.SmoothStep(0f, 1f, (centre - 0.55f) / (0.5f + r * 2f))));
+            if (b.Lit) worth *= 1.4f;
+            Order.Add((-worth, b));
         }
         Order.Sort((a, c) => a.D.CompareTo(c.D));
         for (int k = 0; k < Order.Count; k++) Light(Order[k].B, k < MaxLit, k < MaxShadows);
@@ -152,7 +161,7 @@ internal static class Fires
     {
         if (!on)
         {
-            if (b.Go != null) b.Go.SetActive(false);
+            // (Faded out and switched off in Frame.)
             b.Lit = false;
             return;
         }

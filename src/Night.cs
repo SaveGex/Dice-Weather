@@ -34,7 +34,11 @@ internal static class Night
     struct Win { public Vector3 Pos, Normal; public float Size, Open; public bool Lamp; }
     // R: the building part whose windows these are; its own glow (the game dims it on a sick, hungry or burnt
     // building, and hides it on a ruined one) is what the light follows.
-    struct Spot { public Vector3 Pos, Normal; public float Size, Open, Base; public long Key; public bool Lamp; public Renderer R; }
+    // Pool: the middle of the patch of light it throws on the ground; Reach: its light's range; Power: how strong it is
+    // (the lamp's size, as Aim works it out).
+    // Bright: how bright its patch is (the light falls off with the distance down to it: a window up high lights the
+    // ground faintly, and mostly where its own building hides it).
+    struct Spot { public Vector3 Pos, Normal, Pool; public float Size, Open, Base, Reach, Power, Bright; public long Key; public bool Lamp; public Renderer R; }
     static readonly Dictionary<int, Win[]> ByMesh = new();          // per model (mesh id, emission palette id)
     static readonly Dictionary<int, bool[]> Glowing = new();        // per emission palette: which of the 64 cells glow
     static readonly List<Spot> Spots = new();
@@ -51,7 +55,10 @@ internal static class Night
         public float Fade, Size, Phase, Glow = 1f;
         public bool Want, Shadow, Point;
     }
-    const int MaxLamps = 56, MaxShadows = 8;
+    // As many window lights as are worth having on the screen at once (HDRP's limit on lights on screen is far above
+    // it); which ones is decided by what they light on the screen, not by their distance from the camera.
+    public static int Budget = 160;
+    const int MaxShadows = 8;
     // Window keys come from instance ids, which are negative for anything made while the game runs (every building put
     // down): "no window" has to be a value no key can take, not any negative one.
     const long NoKey = long.MinValue;
@@ -66,10 +73,10 @@ internal static class Night
         public GameObject Go;
         public Light L;
         public HDAdditionalLightData Hd;
-        public float Phase;
+        public float Phase, Fade;
         public bool Lit;
     }
-    const int MaxLanterns = 24;
+    const int MaxLanterns = 40;
     static readonly Dictionary<IntPtr, Lantern> Lanterns = new();
     static readonly List<IntPtr> Gone = new();
     static float _nextLanterns;
@@ -101,9 +108,13 @@ internal static class Night
         if (t > _nextLanterns) { _nextLanterns = t + 1f; Plugin.Try("lanterns", Lanterns_); }
         foreach (var l in Lanterns.Values)
         {
-            if (!l.Lit || l.Hd == null) continue;
+            if (l.Hd == null || l.L == null) continue;
+            l.Fade = Mathf.MoveTowards(l.Fade, l.Lit ? 1f : 0f, dt * 3f);
+            bool on = l.Fade > 0.001f;
+            if (l.L.enabled != on) l.L.enabled = on;
+            if (!on) continue;
             float flicker = 0.8f + 0.2f * Mathf.Sin(t * 9.1f + l.Phase) * Mathf.Sin(t * 5.3f + l.Phase * 3f);
-            l.Hd.intensity = 9f * Level * flicker;
+            l.Hd.intensity = 9f * Level * flicker * l.Fade;
         }
     }
 
@@ -143,13 +154,42 @@ internal static class Night
                 {
                     var w = wins[i];
                     Vector3 n = toWorldN.MultiplyVector(w.Normal);
-                    Spots.Add(new Spot { Pos = tr.TransformPoint(w.Pos), Normal = n.normalized, Size = w.Size * scale, Open = w.Open, Base = baseGlow, Key = id * 64 + i, Lamp = w.Lamp, R = r });
+                    Spots.Add(Place(new Spot { Pos = tr.TransformPoint(w.Pos), Normal = n.normalized, Size = w.Size * scale, Open = w.Open, Base = baseGlow, Key = id * 64 + i, Lamp = w.Lamp, R = r }));
                 }
             }
         }
         _appliedGlow = -1f;
         if (Spots.Count != _scanned) { _scanned = Spots.Count; Plugin.L.LogInfo($"Night: {Spots.Count} lit windows on the islands ({ByMesh.Count} building models looked at{(Unreadable.Count > 0 ? $", {Unreadable.Count} unknown" : "")})."); }
     }
+
+    // Where a window's light lands: its light looks out and some 40 degrees down, so the patch on the ground lies about
+    // 1.2 times the window's height out in front of it (a lamp's light is all round it).
+    static Spot Place(Spot s)
+    {
+        if (s.Lamp)
+        {
+            s.Power = Mathf.Clamp(s.Size * 3f + 0.2f, 0.25f, 0.9f);
+            float gy = Ground.Height(s.Pos, out float y0, out _) ? y0 : s.Pos.y - 1f;
+            s.Pool = new Vector3(s.Pos.x, gy, s.Pos.z);
+            s.Reach = Shorter(Mathf.Clamp(1.2f + s.Size * 6f, 1.2f, 3f), s.Pos.y - gy);
+            s.Bright = s.Power / Mathf.Max(0.36f, (s.Pos.y - gy) * (s.Pos.y - gy));
+            return s;
+        }
+        var flat = new Vector3(s.Normal.x, 0f, s.Normal.z);
+        flat = flat.sqrMagnitude > 1e-4f ? flat.normalized : Vector3.forward;
+        float ground = Ground.Height(s.Pos + flat * 0.8f, out float y, out _) ? y : s.Pos.y - 1f;
+        float h = Mathf.Clamp(s.Pos.y - ground, 0.1f, 3f);
+        s.Pool = new Vector3(s.Pos.x + flat.x * h * 1.2f, ground, s.Pos.z + flat.z * h * 1.2f);
+        s.Reach = Shorter(Mathf.Clamp(1.4f + s.Size * 6f, 1.6f, 4.5f), h * 1.56f);
+        s.Power = Mathf.Clamp(s.Size * s.Size * 6f + 0.25f, 0.3f, 1.6f) * (0.35f + 0.65f * s.Open);
+        float d = h * 1.56f;
+        s.Bright = s.Power / Mathf.Max(0.36f, d * d);
+        return s;
+    }
+
+    // A light's range cut down by Reach, but never so short that it no longer reaches the middle of its patch on the
+    // ground (a window up high keeps the range it had).
+    static float Shorter(float full, float toPool) => Mathf.Min(full, Mathf.Max(full * Reach, toPool * 1.3f));
 
     // The windows of one model: faces painted with glowing cells, standing upright, grouped by nearness.
     static Win[] WindowsOf(Mesh mesh, MeshRenderer r)
@@ -335,34 +375,60 @@ internal static class Night
     }
 
     static readonly List<(float D, int I)> Order = new();
+    static readonly List<(float D, long Key)> ByDistance = new();
     static readonly Dictionary<long, float> GlowOf = new();
-    static int _inView, _dim;
+    static readonly HashSet<long> LitNow = new();
     static readonly Dictionary<long, int> Chosen = new();
+    static int _inView, _dim;
+    // How far the lights reach against the first sizes (the patch a window lights lies well inside its reach, and looks
+    // the same): the game lights everything through HDRP's clusters (32-pixel tiles cut into depth slices), and takes at
+    // most 8 lights in a cell, the rest silently left out; shorter lights share cells with fewer others.
+    public static float Reach = 0.7f;
+
+    // How far a point on the screen (viewport units) is from its middle: 0 there, 1 at an edge, more outside.
+    static float Edge(Vector3 vp) => 2f * Mathf.Max(Mathf.Abs(vp.x - 0.5f), Mathf.Abs(vp.y - 0.5f));
 
     static void Pick()
     {
         var cam = View.Cam;
         if (cam == null) return;
         Vector3 camPos = cam.transform.position;
+        // Viewport units per world unit at one unit's distance (the screen's height).
+        float perUnit = 1f / (2f * MathF.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad));
+        float aspect = Mathf.Max(0.1f, cam.aspect);
         Order.Clear();
         GlowOf.Clear();
+        LitNow.Clear();
+        foreach (var lamp in Lamps) if (lamp.Want && lamp.Key != NoKey) LitNow.Add(lamp.Key);
         _inView = _dim = 0;
         for (int i = 0; i < Spots.Count; i++)
         {
             var s = Spots[i];
-            // Facing away from the camera still lights the ground in view; only what is off the screen is left out.
-            Vector3 vp = cam.WorldToViewportPoint(s.Pos);
-            if (vp.z <= 0f || vp.x < -0.12f || vp.x > 1.12f || vp.y < -0.12f || vp.y > 1.12f) continue;
+            // On the screen if the patch of light it throws is (all of it, out to the light's reach), or the window is.
+            Vector3 vw = cam.WorldToViewportPoint(s.Pos), vp = cam.WorldToViewportPoint(s.Pool);
+            if (vw.z <= 0f && vp.z <= 0f) continue;
+            float r = vp.z > 0.05f ? s.Reach * perUnit / vp.z : 1f;
+            bool poolSeen = vp.z > 0f && vp.x > -r / aspect && vp.x < 1f + r / aspect && vp.y > -r && vp.y < 1f + r;
+            bool winSeen = vw.z > 0f && vw.x > -0.03f && vw.x < 1.03f && vw.y > -0.03f && vw.y < 1.03f;
+            if (!poolSeen && !winSeen) continue;
             _inView++;
             float glow = GlowNow(s);
             if (glow < 0.06f) { _dim++; continue; }
             GlowOf[s.Key] = glow;
-            Order.Add(((s.Pos - camPos).sqrMagnitude, i));
+            // Worth more: a bigger and brighter patch on the screen, nearer its middle. Toward the edges it counts for
+            // less, so when there are more windows than lights it is the ones at the edges that go out (fading), and a
+            // light that is on keeps its place against one about as good (no flicker between them).
+            float centre = Mathf.Min(Edge(vp.z > 0f ? vp : vw), winSeen ? Edge(vw) : 9f);
+            float edge = 1f - Mathf.SmoothStep(0f, 1f, (centre - 0.55f) / (0.5f + r * 2f));
+            float worth = (0.05f + Mathf.Min(r, 0.5f)) * s.Bright * Mathf.Min(glow, 1f) * (0.12f + 0.88f * edge);
+            if (LitNow.Contains(s.Key)) worth *= 1.4f;
+            Order.Add((-worth, i));
         }
-        Order.Sort((a, b) => a.D.CompareTo(b.D));
+        Order.Sort((x, y) => x.D.CompareTo(y.D));
         Chosen.Clear();
-        for (int k = 0; k < Order.Count && k < MaxLamps; k++) Chosen[Spots[Order[k].I].Key] = k;
-        // Lights already on a chosen window stay there; the rest go out and are given to new windows.
+        int budget = Mathf.Max(0, Budget);
+        for (int k = 0; k < Order.Count && k < budget; k++) Chosen[Spots[Order[k].I].Key] = k;
+        // Lights already on a chosen window stay there; the rest go out (fading) and are given to new windows.
         foreach (var lamp in Lamps)
         {
             lamp.Want = lamp.Key != NoKey && Chosen.ContainsKey(lamp.Key);
@@ -376,18 +442,22 @@ internal static class Night
             foreach (var lamp in Lamps) if (!lamp.Want && lamp.Fade <= 0.001f && lamp.Point == s.Lamp) { free = lamp; break; }
             if (free == null)
             {
-                if (Lamps.Count >= MaxLamps + 8) continue;
+                if (Lamps.Count >= budget + 24) continue;
                 free = Make(s.Lamp);
                 Lamps.Add(free);
             }
             Aim(free, s);
             free.Key = s.Key;
             free.Want = true;
+            free.Fade = 0f;
             free.Glow = GlowOf.TryGetValue(s.Key, out var g0) ? g0 : 1f;
         }
         // Real shadows for the nearest few lit windows only.
+        ByDistance.Clear();
+        foreach (var lamp in Lamps) if (lamp.Want && !lamp.Point) ByDistance.Add((((Vector3)lamp.Go.transform.position - camPos).sqrMagnitude, lamp.Key));
+        ByDistance.Sort((x, y) => x.D.CompareTo(y.D));
         Nearest.Clear();
-        for (int k = 0; k < Order.Count && Nearest.Count < MaxShadows; k++) if (!Spots[Order[k].I].Lamp) Nearest.Add(Spots[Order[k].I].Key);
+        for (int k = 0; k < ByDistance.Count && Nearest.Count < MaxShadows; k++) Nearest.Add(ByDistance[k].Key);
         foreach (var lamp in Lamps) SetShadow(lamp, lamp.Want && Nearest.Contains(lamp.Key));
     }
 
@@ -421,8 +491,8 @@ internal static class Night
         if (lamp.Point)
         {
             lamp.Go.transform.position = s.Pos;
-            lamp.Size = Mathf.Clamp(s.Size * 3f + 0.2f, 0.25f, 0.9f);
-            lamp.Hd.range = Mathf.Clamp(1.2f + s.Size * 6f, 1.2f, 3f);
+            lamp.Size = s.Power;
+            lamp.Hd.range = s.Reach;
             return;
         }
         var flat = new Vector3(s.Normal.x, 0f, s.Normal.z);
@@ -431,8 +501,8 @@ internal static class Night
         lamp.Go.transform.position = s.Pos + flat * 0.04f;
         lamp.Go.transform.rotation = UnityEngine.Quaternion.LookRotation(dir, Vector3.up);
         // A window partly shut in by its own building (the table knows how much) sends less light out.
-        lamp.Size = Mathf.Clamp(s.Size * s.Size * 6f + 0.25f, 0.3f, 1.6f) * (0.35f + 0.65f * s.Open);
-        lamp.Hd.range = Mathf.Clamp(1.4f + s.Size * 6f, 1.6f, 4.5f);
+        lamp.Size = s.Power;
+        lamp.Hd.range = s.Reach;
         lamp.Hd.aspectRatio = 1f;
     }
 
@@ -492,9 +562,13 @@ internal static class Night
             if (l.Model != model) { l.Model = model; l.Hand = Hand(model); Attach(l); }
             Vector3 p = iv.transform.position;
             Vector3 vp = cam.WorldToViewportPoint(p);
-            bool seen = vp.z > 0f && vp.x > -0.1f && vp.x < 1.1f && vp.y > -0.1f && vp.y < 1.1f;
+            bool seen = vp.z > 0f && vp.x > -0.15f && vp.x < 1.15f && vp.y > -0.15f && vp.y < 1.15f;
             if (!seen) { Show(l, false, false); continue; }
-            near.Add(((p - camPos).sqrMagnitude, l));
+            // The ones nearest the middle of the screen (and nearer the camera) light up; one already lit keeps its
+            // light against one about as near, so they do not swap back and forth.
+            float worth = Edge(vp) + 0.004f * vp.z;
+            if (l.Lit) worth -= 0.15f;
+            near.Add((worth, l));
         }
         near.Sort((a, b) => a.D.CompareTo(b.D));
         for (int i = 0; i < near.Count; i++) Show(near[i].L, true, i < MaxLanterns);
@@ -542,8 +616,9 @@ internal static class Night
     {
         if (l.Go == null) return;
         if (l.Go.activeSelf != body) l.Go.SetActive(body);
+        // The light itself fades in and out (in Frame).
         l.Lit = body && light;
-        if (l.L != null && l.L.enabled != l.Lit) l.L.enabled = l.Lit;
+        if (!body) l.Fade = 0f;
     }
 
     static void Drop(Lantern l) { if (l.Go != null) Object.Destroy(l.Go); l.Go = null; }
@@ -632,12 +707,26 @@ internal static class Night
         return sb.ToString();
     }
 
+    // Test: find the windows again now (after a change to how far their lights reach); the lights are aimed anew.
+    public static void Rescan()
+    {
+        Scan();
+        foreach (var l in Lamps) { l.Want = false; l.Key = NoKey; l.Fade = 0f; if (l.Go.activeSelf) l.Go.SetActive(false); }
+        Pick();
+    }
+
     public static string Describe()
     {
         int on = 0, shadows = 0, lit = 0;
         foreach (var l in Lamps) { if (l.Want) on++; if (l.Shadow && l.Want) shadows++; }
         foreach (var l in Lanterns.Values) if (l.Lit) lit++;
-        return $"night {Level:0.00}: {Spots.Count} windows, {on} lit of {_inView} in view ({_dim} dark, {shadows} with shadows), {lit} lanterns of {Lanterns.Count}";
+        // (Where the windows near the view are: the middle of those within 12 units of it.)
+        var mid = Vector3.zero;
+        int nm = 0;
+        var f = View.Focus;
+        foreach (var sp in Spots) { float dx = sp.Pos.x - f.x, dz = sp.Pos.z - f.z; if (dx * dx + dz * dz < 144f) { mid += sp.Pos; nm++; } }
+        if (nm > 0) mid /= nm;
+        return $"night {Level:0.00}: {Spots.Count} windows (those near the view around {mid.x:0.0} {mid.z:0.0}), {on} lit of {_inView} in view ({_dim} dark, {shadows} with shadows), {lit} lanterns of {Lanterns.Count}";
     }
 
     public static void Restore()
