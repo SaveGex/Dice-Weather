@@ -1,0 +1,65 @@
+using DiceKingdoms.Environment;
+using UnityEngine;
+
+namespace Weather;
+
+// The game's own clouds and cloudiness, made heavier for bad weather: more of the sky covered, the clouds darker, and
+// the game's cloudiness dimming the sun under rain and storms.
+internal static class Overcast
+{
+    static Clouds _clouds;
+    static DayNightCycle _cycle;
+    static Clouds.Parameters _orig;
+    static Color _origTint = Color.white;
+    static float _origCloudiness, _nextFind, _level;
+    static bool _have;
+    static readonly int Tint = Shader.PropertyToID("_ColorTint");
+
+    static bool Find()
+    {
+        if (_clouds != null && _cycle != null) return true;
+        if (Time.unscaledTime < _nextFind) return false;
+        _nextFind = Time.unscaledTime + 2f;
+        _clouds = Object.FindObjectOfType<Clouds>();
+        _cycle = Object.FindObjectOfType<DayNightCycle>();
+        if (_clouds == null || _cycle == null) return false;
+        _orig = _clouds.parameters;
+        _origTint = _clouds.material != null ? _clouds.material.GetColor(Tint) : Color.white;
+        _origCloudiness = _cycle.targetCloudiness;
+        _have = true;
+        return true;
+    }
+
+    public static void Frame(float dt, float t)
+    {
+        float want = Plugin.Clouds.Value ? Sky.CloudLevel : 0f;
+        _level = Mathf.MoveTowards(_level, want, dt * 0.05f);
+        if (_level <= 0.001f && !_have) return;
+        if (!Find()) return;
+        var p = _clouds.parameters;
+        p.maskThreshold = Mathf.Lerp(_orig.maskThreshold, 0.22f, _level);
+        p.maskTransition = Mathf.Lerp(_orig.maskTransition, 0.45f, _level);
+        p.windSpeed = _orig.windSpeed * (1f + _level * 1.5f);
+        _clouds.parameters = p;
+        float dark = Mathf.Clamp01(Sky.StormLevel * 0.9f + Sky.RainLevel * 0.4f);
+        if (_clouds.material != null) _clouds.material.SetColor(Tint, Color.Lerp(_origTint, new Color(0.45f, 0.48f, 0.55f, _origTint.a), dark));
+        // Only rain and storms dim the sun; on a cloudy day it shines through the gaps and the clouds' shadows drift
+        // over the islands.
+        _cycle.targetCloudiness = Mathf.Max(_origCloudiness, Mathf.Clamp01(Sky.StormLevel * 0.85f + Sky.RainLevel * 0.45f));
+        if (_level <= 0.001f) Restore();
+    }
+
+    public static void Restore()
+    {
+        _level = 0f;
+        if (!_have) return;
+        if (_clouds != null)
+        {
+            _clouds.parameters = _orig;
+            if (_clouds.material != null) _clouds.material.SetColor(Tint, _origTint);
+        }
+        if (_cycle != null) _cycle.targetCloudiness = _origCloudiness;
+        _have = false;
+        _clouds = null;
+    }
+}

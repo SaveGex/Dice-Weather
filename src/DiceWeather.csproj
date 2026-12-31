@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><GameDir Condition="'$(GameDir)'=='' And '$(OS)'=='Windows_NT'">C:/Program Files (x86)/Steam/steamapps/common/Dice-Kingdoms</GameDir><GameDir Condition="'$(GameDir)'==''">$(HOME)/.local/share/Steam/steamapps/common/Dice-Kingdoms</GameDir><TargetFramework>net6.0</TargetFramework><AssemblyName>DiceWeather</AssemblyName><RootNamespace>Weather</RootNamespace><Version>0.1.0</Version><AllowUnsafeBlocks>true</AllowUnsafeBlocks><CheckEolTargetFramework>false</CheckEolTargetFramework><LangVersion>latest</LangVersion><DebugType>none</DebugType></PropertyGroup><ItemGroup>
+<Reference Include="BepInEx.Core"><HintPath>$(GameDir)/BepInEx/core/BepInEx.Core.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="BepInEx.Unity.IL2CPP"><HintPath>$(GameDir)/BepInEx/core/BepInEx.Unity.IL2CPP.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Il2CppInterop.Runtime"><HintPath>$(GameDir)/BepInEx/core/Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Il2CppInterop.Common"><HintPath>$(GameDir)/BepInEx/core/Il2CppInterop.Common.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="0Harmony"><HintPath>$(GameDir)/BepInEx/core/0Harmony.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Il2Cppmscorlib"><HintPath>$(GameDir)/BepInEx/interop/Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Il2CppSystem"><HintPath>$(GameDir)/BepInEx/interop/Il2CppSystem.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Il2CppSystem.Core"><HintPath>$(GameDir)/BepInEx/interop/Il2CppSystem.Core.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.CoreModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.AnimationModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.AnimationModule.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.ParticleSystemModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.ParticleSystemModule.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.PhysicsModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.InputLegacyModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.InputLegacyModule.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Unity.InputSystem"><HintPath>$(GameDir)/BepInEx/interop/Unity.InputSystem.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Unity.Mathematics"><HintPath>$(GameDir)/BepInEx/interop/Unity.Mathematics.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Unity.Localization"><HintPath>$(GameDir)/BepInEx/interop/Unity.Localization.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.UI"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Utility"><HintPath>$(GameDir)/BepInEx/interop/Utility.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="DiceKingdoms"><HintPath>$(GameDir)/BepInEx/interop/DiceKingdoms.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="DiceModders.ModCore"><HintPath>$(GameDir)/BepInEx/plugins/DiceModders.ModCore.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="MLAPI.Runtime"><HintPath>$(GameDir)/BepInEx/interop/MLAPI.Runtime.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="MonoMod.RuntimeDetour"><HintPath>$(GameDir)/BepInEx/core/MonoMod.RuntimeDetour.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Unity.RenderPipelines.HighDefinition.Runtime"><HintPath>$(GameDir)/BepInEx/interop/Unity.RenderPipelines.HighDefinition.Runtime.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Unity.RenderPipelines.Core.Runtime"><HintPath>$(GameDir)/BepInEx/interop/Unity.RenderPipelines.Core.Runtime.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="Unity.TextMeshPro"><HintPath>$(GameDir)/BepInEx/interop/Unity.TextMeshPro.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.UIModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.TextRenderingModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.TextRenderingModule.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.ScreenCaptureModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.ScreenCaptureModule.dll</HintPath><Private>false</Private></Reference>
+<Reference Include="UnityEngine.AudioModule"><HintPath>$(GameDir)/BepInEx/interop/UnityEngine.AudioModule.dll</HintPath><Private>false</Private></Reference>
+</ItemGroup></Project>
