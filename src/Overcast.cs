@@ -48,8 +48,10 @@ internal static class Overcast
         p.maskThreshold = Mathf.Min(Mathf.Lerp(_orig.maskThreshold, 0.22f, _level), Mathf.Lerp(_orig.maskThreshold, FairThreshold, _fair));
         p.maskTransition = Mathf.Lerp(_orig.maskTransition, 0.45f, cover);
         p.windSpeed = _orig.windSpeed * (1f + _level * 1.5f);
-        // The game leaves its clouds' shadows off; by day they drift over the land.
-        p.castShadows = _orig.castShadows || Day.NightLevel < 0.9f;
+        // The game's own clouds keep their shadows off, as the game has them: it places its clouds round the camera, so
+        // from far out their shadows land well away from where the clouds are seen. (Nearer in, Sun casts the shadows
+        // of fair-weather clouds itself.)
+        p.castShadows = _orig.castShadows;
         _clouds.parameters = p;
         float dark = Mathf.Clamp01(Sky.StormLevel * 0.5f + Sky.RainLevel * 0.25f);
         if (_clouds.material != null) _clouds.material.SetColor(Tint, Color.Lerp(_origTint, new Color(0.45f, 0.48f, 0.55f, _origTint.a), dark));

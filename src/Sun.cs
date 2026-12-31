@@ -82,7 +82,7 @@ internal static class Sun
         _indirect.indirectDiffuseLightingMultiplier.value = Mathf.Lerp(1f, SkyLight, day * (1f - 0.6f * storm) * (1f - 0.8f * Fringe)) * (1f + 0.25f * Fringe * day);
         _ao.intensity.value = Occlusion;
         if (FitShadows) Fit();
-        else { _shadows.maxShadowDistance.value = 500f; _shadows.cascadeShadowSplit0.value = 0.05f; _shadows.cascadeShadowSplit1.value = 0.15f; _shadows.cascadeShadowSplit2.value = 0.3f; }
+        else { _fitMax = -1f; _shadows.maxShadowDistance.value = 500f; _shadows.cascadeShadowSplit0.value = 0.05f; _shadows.cascadeShadowSplit1.value = 0.15f; _shadows.cascadeShadowSplit2.value = 0.3f; }
         if (!_contactOn) _contactOn = CameraBits.Want(FrameSettingsField.ContactShadows, true);
         // A few clouds on a clear day, coming and going over some minutes; none at night (no shadows to cast).
         float drift = Noise.Perlin(t * 0.004f + 17.3f, 3.7f);
@@ -207,28 +207,83 @@ internal static class Sun
 
     // The shadow cascades over the stretch of ground the camera sees (from about two thirds of its distance to the
     // point it looks at, to about twice that), not over 500 units.
+    // The shadow cascades fitted to what the camera sees: the whole view, the ground at every edge and corner of the
+    // screen (by its depth from the camera, which is what the cascades are cut by), with room for tall things and a
+    // camera that moves on before the next fit. The range only changes when the view needs more than it has, or much
+    // less (by a third): while the camera pans or stands, nothing changes, and the shadows keep still (cascades that
+    // change every frame make shadow edges crawl). The cascades are cut closer together near the camera (a practical
+    // split: part even, part by ratio), where every shadow is seen biggest.
+    static float _fitMax = -1f, _fitNear = -1f;
+    public static float SplitLambda = 0.9f;
+
     static void Fit()
     {
         var cam = View.Cam;
         if (cam == null) return;
-        float near = Reach(cam, 0.5f, 0f), far = Mathf.Max(Reach(cam, 0f, 1f), Reach(cam, 1f, 1f));
-        near = Mathf.Max(near, 5f);
-        far = Mathf.Max(far, near + 10f);
-        float max = Mathf.Clamp(far * 1.1f, 40f, 500f);
-        _shadows.maxShadowDistance.value = max;
-        _shadows.cascadeShadowSplit0.value = Mathf.Clamp((near + (far - near) * 0.18f) / max, 0.03f, 0.9f);
-        _shadows.cascadeShadowSplit1.value = Mathf.Clamp((near + (far - near) * 0.4f) / max, 0.06f, 0.95f);
-        _shadows.cascadeShadowSplit2.value = Mathf.Clamp((near + (far - near) * 0.68f) / max, 0.1f, 0.98f);
+        var tr = cam.transform;
+        var eye = (Vector3)tr.position;
+        var fwd = (Vector3)tr.forward;
+        float near = 1e9f, far = 0f;
+        for (int j = 0; j < 3; j++)
+            for (int i = 0; i < 3; i++)
+            {
+                float d = Depth(cam, eye, fwd, i * 0.5f, j * 0.5f);
+                near = Mathf.Min(near, d);
+                far = Mathf.Max(far, d);
+            }
+        float need = Mathf.Min(500f, far * 1.12f + 6f);
+        near = Mathf.Max(near, 2f);
+        bool grow = need > _fitMax, shrink = need < _fitMax * 0.68f;
+        bool moved = _fitNear < 0f || Mathf.Abs(near - _fitNear) > 0.25f * _fitNear;
+        if (_fitMax > 0f && !grow && !shrink && !moved) return;
+        if (grow || shrink || _fitMax < 0f) _fitMax = Mathf.Clamp(need * 1.08f, 30f, 500f);
+        _fitNear = near;
+        float f = _fitMax;
+        // Where the cuts start: the nearest ground in view, less room for tall things near the bottom of the screen
+        // (they stand nearer the camera than the ground there). From high up nothing is near, and the cuts gather where
+        // the view is.
+        float n = Mathf.Clamp(Mathf.Max(near * 0.5f, near - 12f), 2f, f * 0.8f);
+        _shadows.maxShadowDistance.value = f;
+        _shadows.cascadeShadowSplit0.value = Mathf.Clamp(Split(n, f, 1) / f, 0.02f, 0.9f);
+        _shadows.cascadeShadowSplit1.value = Mathf.Clamp(Split(n, f, 2) / f, 0.04f, 0.95f);
+        _shadows.cascadeShadowSplit2.value = Mathf.Clamp(Split(n, f, 3) / f, 0.08f, 0.98f);
     }
 
-    // How far from the camera the ground is through this point of the screen (500 past the horizon).
-    static float Reach(Camera cam, float x, float y)
+    // Test: "sun shadow KEY VALUE": contact 0/1, normal / slope bias on the sun, lambda, fit 0/1, res N.
+    public static string Shadow(string key, float v)
+    {
+        var hd = _light != null ? _light.GetComponent<HDAdditionalLightData>() : null;
+        switch (key)
+        {
+            case "contact": if (_contact != null) _contact.enable.value = v > 0.5f; break;
+            case "length": if (_contact != null) _contact.length.value = v; break;
+            case "opacity": if (_contact != null) _contact.opacity.value = v; break;
+            case "samples": if (_contact != null) _contact.sampleCount = (int)v; break;
+            case "normal": if (hd != null) hd.normalBias = v; break;
+            case "slope": if (hd != null) hd.slopeBias = v; break;
+            case "lambda": SplitLambda = v; _fitMax = -1f; break;
+            case "fit": FitShadows = v > 0.5f; _fitMax = -1f; break;
+            case "res": ShadowRes = (int)v; Restore(); break;
+        }
+        return hd != null ? $"sun shadow: normal bias {hd.normalBias:0.00}, slope bias {hd.slopeBias:0.00}, max depth bias {hd.maxDepthBias:0.00}, filter {hd.filterSampleCount}/{hd.blockerSampleCount}, angular {hd.angularDiameter:0.00}, near plane {hd.shadowNearPlane:0.00}" : "sun shadow: no sun yet";
+    }
+
+    static float Split(float n, float f, int i)
+    {
+        float k = i / 4f;
+        return SplitLambda * n * Mathf.Pow(f / n, k) + (1f - SplitLambda) * (n + (f - n) * k);
+    }
+
+    // How deep (along the camera's view) the ground is through this point of the screen; 500 past the horizon.
+    static float Depth(Camera cam, Vector3 eye, Vector3 fwd, float x, float y)
     {
         var ray = cam.ViewportPointToRay(new UnityEngine.Vector3(x, y, 0f));
         var o = (Vector3)ray.origin;
         var d = (Vector3)ray.direction;
         if (d.y > -0.02f) return 500f;
-        return Mathf.Min(500f, o.y / -d.y);
+        float along = o.y / -d.y;
+        var hit = o + d * along;
+        return Mathf.Min(500f, Vector3.Dot(hit - eye, fwd));
     }
 
     static void Find()
@@ -264,12 +319,18 @@ internal static class Sun
         _ao.radius.value = 1.3f;
         _ao.directLightingStrength.value = 0.2f;
         _contact = profile.Add(Il2CppType.Of<ContactShadows>(), true).Cast<ContactShadows>();
+        // Short and soft, with enough steps along each ray: long contact shadows from a low sun march in visible steps
+        // and leave lines and speckles at the edges of the real shadows.
         _contact.enable.value = true;
-        _contact.length.value = 0.25f;
-        _contact.distanceScaleFactor.value = 0.6f;
+        _contact.length.value = 0.15f;
+        _contact.distanceScaleFactor.value = 0.5f;
         _contact.maxDistance.value = 300f;
         _contact.fadeDistance.value = 30f;
-        _contact.opacity.value = 0.85f;
+        _contact.opacity.value = 0.7f;
+        _contact.quality.overrideState = true;
+        _contact.quality.value = 3;                 // our own numbers, not the quality level's
+        _contact.m_SampleCount.overrideState = true;
+        _contact.sampleCount = 24;
         _shadows = profile.Add(Il2CppType.Of<HDShadowSettings>(), false).Cast<HDShadowSettings>();
         _shadows.maxShadowDistance.overrideState = true;
         _shadows.cascadeShadowSplit0.overrideState = true;
@@ -298,7 +359,7 @@ internal static class Sun
     }
 
     public static string Describe() =>
-        $"sun: elevation {Elevation:0.00} colour {(_light != null ? _light.color.ToString() : "-")} max {(_cycle != null ? _cycle.sunMaxIntensity : -1f):0.00} (game {_origMax:0.00}), sky light {(_indirect != null ? _indirect.indirectDiffuseLightingMultiplier.value : -1f):0.00}, AO {Occlusion}, shadows to {(_shadows != null ? _shadows.maxShadowDistance.value : -1f):0}, contact {_contactOn}, fair clouds {Fair:0.00} ({PuffsShown} shadow puffs{(PuffsShown > 0 && Puffs[0] != null ? $", first at {Puffs[0].transform.position} size {Puffs[0].transform.localScale.x:0.0}" : "")}), storm fringe {Fringe:0.00}, shadow map {_shadowRes}, dusk {Dusk:0.00}";
+        $"sun: elevation {Elevation:0.00} colour {(_light != null ? _light.color.ToString() : "-")} max {(_cycle != null ? _cycle.sunMaxIntensity : -1f):0.00} (game {_origMax:0.00}), sky light {(_indirect != null ? _indirect.indirectDiffuseLightingMultiplier.value : -1f):0.00}, AO {Occlusion}, shadows to {(_shadows != null ? _shadows.maxShadowDistance.value : -1f):0} (splits {(_shadows != null ? $"{_shadows.cascadeShadowSplit0.value:0.000}/{_shadows.cascadeShadowSplit1.value:0.000}/{_shadows.cascadeShadowSplit2.value:0.000}" : "-")}, near {_fitNear:0}), contact {_contactOn}{(_contact != null && !_contact.enable.value ? " (off)" : "")}, fair clouds {Fair:0.00} ({PuffsShown} shadow puffs{(PuffsShown > 0 && Puffs[0] != null ? $", first at {Puffs[0].transform.position} size {Puffs[0].transform.localScale.x:0.0}" : "")}), storm fringe {Fringe:0.00}, shadow map {_shadowRes}, dusk {Dusk:0.00}";
 
     public static void Restore()
     {
@@ -310,6 +371,7 @@ internal static class Sun
         }
         foreach (var go in Puffs) if (go != null) Object.Destroy(go);
         Fringe = 0f;
+        _fitMax = _fitNear = -1f;
         Puffs.Clear();
         if (_puffMat != null) Object.Destroy(_puffMat);
         _puffMesh = null; _puffMat = null;

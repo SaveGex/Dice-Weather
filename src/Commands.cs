@@ -219,6 +219,13 @@ internal static class Commands
                     case "tint": Plugin.L.LogInfo(Night.TestTint(a.Length > 0 ? a[0] : "sick")); break;
                     case "sun":
                         // sun [BOOST SKYLIGHT AO FAIR FAIRDEPTH]: tune the daylight (test); -1 leaves a value.
+                        // sun shadow KEY VALUE: the sun's shadows (contact, normal, slope, lambda, fit, res).
+                        if (a.Length > 0 && a[0] == "shadow")
+                        {
+                            Plugin.L.LogInfo(Sun.Shadow(a.Length > 1 ? a[1] : "", a.Length > 2 ? float.Parse(a[2], Inv) : 0f));
+                            Plugin.L.LogInfo(Sun.Describe());
+                            break;
+                        }
                         if (a.Length > 0 && a[0] != "-1") Sun.Boost = float.Parse(a[0], Inv);
                         if (a.Length > 1 && a[1] != "-1") Sun.SkyLight = float.Parse(a[1], Inv);
                         if (a.Length > 2 && a[2] != "-1") Sun.Occlusion = float.Parse(a[2], Inv);
