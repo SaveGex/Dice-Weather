@@ -264,7 +264,7 @@ internal static class Haze
 // contact shadows): the camera then uses its own frame settings, the game's defaults but for these.
 internal static class CameraBits
 {
-    static readonly FrameSettingsField[] Fields = { FrameSettingsField.Volumetrics, FrameSettingsField.ContactShadows };
+    static readonly FrameSettingsField[] Fields = { FrameSettingsField.Volumetrics, FrameSettingsField.ContactShadows, FrameSettingsField.SSR };
     static readonly HashSet<FrameSettingsField> Wanted = new();
     static HDAdditionalCameraData _hd;
     static bool _wasCustom;

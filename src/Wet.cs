@@ -18,8 +18,14 @@ namespace Weather;
 // the storm has passed. Nothing lies under buildings. It dries in the sun, slower under clouds and hardly at night, and
 // the ground drinks a little.
 // How it looks: a thin film of water only darkens the ground (see-through, as wet soil looks); where it stands deeper it
-// is a puddle, smooth and dark, deeper in its middle, that the sky, the sun and every lamp and fire glint in, shadows
-// fall on, and the wind ruffles.
+// is a puddle: drawn in the island's own ground material, so it is the very ground it lies on, only darker (wet), and
+// lit like everything else: shadows fall on it, lamps and fires light it. Over it a thin layer darkens it more where it
+// is deeper, mirrors the sky (more the flatter it is seen) and glints with the sun off its wind-ruffled surface where
+// the sun reaches it.
+// Where the ground steps up or down, water stops at the step along a smooth line, not in square stairs. The ground's
+// heights are those of the island's mesh as drawn, so water lies on what is seen; ground under the sea's surface (the
+// pale shallows by a beach) holds none. When the game rebuilds or repaints an island's ground (a wave, a meteor, a
+// new building) the grid follows at once.
 internal static class Wet
 {
     const float Cell = 0.2f, Step = 0.1f;
@@ -42,6 +48,23 @@ internal static class Wet
         public bool Any;
         public int Houses = -1;
         public float NextGround;
+        public float Oy;
+        public byte[] Pal;                   // the palette cell of the ground in each cell (255: not known)
+        public float[] MeshY;                // the height of the ground as drawn (NaN: no ground drawn there)
+        public UV2[] GroundUv;               // where in the palette the ground in each cell takes its colour from
+        public Material PaperMat;            // the ground's own material, and what the game and Dice Seasons give it
+        public MaterialPropertyBlock PaperBlock;
+        public float[] SunLit;               // per tile (1 by 1): how much of the sun reaches it (0 in shade)
+        public int SunCursor;
+        public int MeshId, UvHash;           // which mesh that was read from, and its colours (see CheckMesh)
+        public float NextMeshCheck;
+        public long MeshVersion = long.MinValue;
+        public bool Urgent;                  // the ground was just rebuilt: look it over fast
+        public int Slot;                     // its columns in the puddles' colour strip
+        public readonly Color[] Colours = new Color[PalW];
+        public bool HasColours;
+        public float NextPalette;
+        public int PaletteTex;
     }
     static readonly List<Isle> Isles = new();
     static float _next, _total, _dampDry;
@@ -122,7 +145,7 @@ internal static class Wet
             {
                 var o = (Vector3)g.transform.position;
                 var size = g.size;
-                var s = new Isle { G = g, Ox = o.x, Oz = o.z, Nx = size.x * 5, Nz = size.y * 5 };
+                var s = new Isle { G = g, Ox = o.x, Oy = o.y, Oz = o.z, Nx = size.x * 5, Nz = size.y * 5, Slot = Isles.Count };
                 int c = s.Nx * s.Nz;
                 s.Gy = new float[c]; s.Bed = new float[c]; s.W = new float[c]; s.Damp = new float[c]; s.DryK = new float[c];
                 s.OE = new float[c]; s.OW = new float[c]; s.ON = new float[c]; s.OS = new float[c];
@@ -130,13 +153,75 @@ internal static class Wet
                 s.NewGy = new float[c]; s.NewLand = new byte[c];
                 Isles.Add(s);
             }
+            _tintDirty = true;
         }
         Buildings.Find(t, 2f);
         foreach (var s in Isles)
         {
+            // The game rebuilds an island's ground mesh whenever its ground changes (a wave, a meteor, building):
+            // look it over again straight away, quickly, and read its colours again.
+            long ver = s.G.meshJobLastCompletedVersion;
+            if (ver != s.MeshVersion)
+            {
+                bool first = s.MeshVersion == long.MinValue;
+                s.MeshVersion = ver;
+                s.Pal = null;
+                if (!first) { s.Row = 0; s.Urgent = true; }
+            }
+            // The game also repaints a mesh it has already made (its colours, for the island's people) without
+            // counting a new version: a few times a minute, a cheap look at whether its colours changed.
+            if (t >= s.NextMeshCheck) { s.NextMeshCheck = t + 4f + s.Slot * 0.37f; Plugin.Try("puddle ground check", () => CheckMesh(s)); }
+            if (s.Pal == null) { Plugin.Try("puddle ground colours", () => GroundCells(s)); _tintDirty = true; }
             if (s.Row < 0 && (!s.Ready || t >= s.NextGround)) s.Row = 0;
             if (s.Row >= 0) Look(s, t);
             if (s.Ready && s.Houses != Buildings.Version) Shape(s);
+            if (t >= s.NextPalette) { s.NextPalette = t + 6f; Plugin.Try("puddle palette", () => ReadPalette(s)); }
+        }
+        if (_tintDirty) Plugin.Try("puddle colours", BuildTint);
+        Plugin.Try("puddle sun", Shade);
+    }
+
+    // Which wet tiles near the view the sun reaches, so the sun glints only in puddles out of the shade: those not in a
+    // building's shadow (the game's buildings and trees have no colliders to cast rays at, so a building counts as a
+    // post as tall as it is wide; trees are not known). A few dozen tiles a step in turn.
+    static void Shade()
+    {
+        if (_poolUsed == 0) return;
+        var toSun = Tube.Light.ToSun;
+        if (toSun.y <= 0.02f || Day.NightLevel > 0.9f) return;
+        float flat = Mathf.Sqrt(toSun.x * toSun.x + toSun.z * toSun.z);
+        float hx = flat > 1e-4f ? toSun.x / flat : 0f, hz = flat > 1e-4f ? toSun.z / flat : 0f, reachPerHeight = flat / toSun.y;
+        var f = View.Focus;
+        float reach = View.Wide * 0.75f + 4f;
+        int budget = 60;
+        foreach (var s in Isles)
+        {
+            if (!s.Any) continue;
+            int tx = s.Nx / 5, tz = s.Nz / 5;
+            if (s.SunLit == null) { s.SunLit = new float[tx * tz]; System.Array.Fill(s.SunLit, 1f); }
+            int x0 = Mathf.Max(0, (int)((f.x - reach - s.Ox) / 1f)), x1 = Mathf.Min(tx - 1, (int)((f.x + reach - s.Ox) / 1f));
+            int z0 = Mathf.Max(0, (int)((f.z - reach - s.Oz) / 1f)), z1 = Mathf.Min(tz - 1, (int)((f.z + reach - s.Oz) / 1f));
+            if (x1 < x0 || z1 < z0) continue;
+            int w = x1 - x0 + 1, total = w * (z1 - z0 + 1);
+            for (int tried = 0; tried < total && budget > 0; tried++)
+            {
+                int k = s.SunCursor++ % total;
+                int x = x0 + k % w, z = z0 + k / w;
+                int i = (z * 5 + 2) * s.Nx + x * 5 + 2;
+                if (s.W[i] <= FilmAt && s.W[i - 2] <= FilmAt && s.W[i + 2] <= FilmAt) continue;
+                budget--;
+                float px = s.Ox + x + 0.5f, pz = s.Oz + z + 0.5f;
+                bool shade = false;
+                foreach (var (at, r) in Buildings.All)
+                {
+                    float dx = at.x - px, dz = at.z - pz, along = dx * hx + dz * hz;
+                    if (along < -r) continue;
+                    float side = Mathf.Abs(dx * hz - dz * hx);
+                    if (side < r * 0.8f && along < (1f + 1.5f * r) * reachPerHeight + r) { shade = true; break; }
+                }
+                int t = z * tx + x;
+                s.SunLit[t] = s.SunLit[t] * 0.4f + (shade ? 0f : 0.6f);
+            }
         }
     }
 
@@ -144,25 +229,45 @@ internal static class Wet
     // if it has changed.
     static void Look(Isle s, float t)
     {
-        int nx = s.Nx, end = Mathf.Min(s.Nz, s.Row + 12);
+        int nx = s.Nx, end = Mathf.Min(s.Nz, s.Row + (s.Urgent ? 30 : 12));
+        // (Straight from the game, not the remembered heights, which may be from before the ground changed.)
         for (int z = s.Row; z < end; z++)
             for (int x = 0; x < nx; x++)
             {
                 int i = z * nx + x;
-                var p = new Vector3(s.Ox + (x + 0.5f) * Cell, 0f, s.Oz + (z + 0.5f) * Cell);
-                bool land = Ground.Height(p, out float y, out _);
-                s.NewGy[i] = y;
+                // The ground as drawn, where it has been read (see GroundCells): ground that lies under the sea's
+                // surface (the shallows by a beach) is sea. Otherwise the game's height map.
+                float my = s.MeshY != null ? s.MeshY[i] : float.NaN;
+                if (!float.IsNaN(my))
+                {
+                    bool dry = my >= Ground.WaterLevel + 0.01f;
+                    s.NewGy[i] = dry ? my : Ground.WaterLevel;
+                    s.NewLand[i] = dry ? (byte)1 : (byte)0;
+                    continue;
+                }
+                float h;
+                try { h = s.G.Height(new Unity.Mathematics.float2((x + 0.5f) * Cell, (z + 0.5f) * Cell)); } catch (System.Exception) { h = -9f; }
+                bool land = !float.IsNaN(h) && h >= -0.3f && s.MeshY == null;
+                s.NewGy[i] = land ? s.Oy + h : Ground.WaterLevel;
                 s.NewLand[i] = land ? (byte)1 : (byte)0;
             }
         s.Row = end;
         if (end < s.Nz) return;
         s.Row = -1;
+        s.Urgent = false;
         s.NextGround = t + 15f + Rnd * 3f;
         bool changed = !s.Ready;
         for (int i = 0; i < s.Gy.Length && !changed; i++)
             if (Mathf.Abs(s.NewGy[i] - s.Gy[i]) > 0.01f || (s.NewLand[i] == 1) != (s.Kind[i] != 2)) changed = true;
         if (!changed) return;
-        for (int i = 0; i < s.Gy.Length; i++) { s.Gy[i] = s.NewGy[i]; s.Kind[i] = s.NewLand[i] == 1 ? (byte)0 : (byte)2; }
+        bool was = s.Ready;
+        for (int i = 0; i < s.Gy.Length; i++)
+        {
+            // Where the ground itself went (washed away, blasted, raised) the water and the wet go with it.
+            if (was && (Mathf.Abs(s.NewGy[i] - s.Gy[i]) > 0.05f || s.NewLand[i] != 1)) { s.W[i] = 0f; s.Damp[i] = 0f; }
+            s.Gy[i] = s.NewGy[i];
+            s.Kind[i] = s.NewLand[i] == 1 ? (byte)0 : (byte)2;
+        }
         s.Ready = true;
         Shape(s);
     }
@@ -411,7 +516,6 @@ internal static class Wet
     static GameObject _filmGo, _poolGo, _skyGo;
     static Mesh _filmMesh, _poolMesh, _skyMesh;
     static Material _poolMat, _wetMat;
-    static Texture2D _ramp;
     static readonly UV3[] FV = new UV3[MaxFilm * Slots], PV = new UV3[MaxPool * Slots], PN = new UV3[MaxPool * Slots], SV = new UV3[MaxPool * Slots];
     static readonly Color[] FC = new Color[MaxFilm * Slots], SC = new Color[MaxPool * Slots];
     static readonly UV2[] PU = new UV2[MaxPool * Slots];
@@ -431,24 +535,15 @@ internal static class Wet
         var lit = Shader.Find("HDRP/Lit");
         var mist = Tube.Mat();
         if (lit == null || mist == null) return false;
-        // The puddle itself is its bottom: dark wet mud, darker where deeper, that shadows fall on and the sun and
-        // lamps glint in (smooth, its surface ruffled by the wind). Over it lies the sky it mirrors (see Mirror). The
-        // colour comes from a strip by depth (uv.x).
-        _ramp = new Texture2D(16, 1, TextureFormat.RGBA32, false, true) { name = "dice-weather-puddle-depth", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
-        _ramp.hideFlags = HideFlags.HideAndDontSave;
-        for (int i = 0; i < 16; i++)
-        {
-            float k = i / 15f;
-            var edge = new Color(0.05f, 0.043f, 0.036f);
-            var mid = new Color(0.032f, 0.03f, 0.028f);
-            var deep = new Color(0.016f, 0.018f, 0.02f);
-            _ramp.SetPixel(i, 0, k < 0.3f ? Color.Lerp(edge, mid, Mathf.SmoothStep(0f, 1f, k / 0.3f)) : Color.Lerp(mid, deep, (k - 0.3f) / 0.7f));
-        }
-        _ramp.Apply(false);
+        // The puddle itself is normally drawn in each island's own ground material (see SendPaper), darker; this lit
+        // smooth material, coloured from a strip of guessed ground colours (see BuildTint), is the stand-in when that
+        // is off or an island's material is not known yet. Over either a thin layer: the sky, the depth's darkening
+        // and the sun's glints (see Mirror).
         _poolMat = new Material(lit) { name = "dice-weather-puddle" };
         _poolMat.hideFlags = HideFlags.HideAndDontSave;
         _poolMat.SetColor("_BaseColor", Color.white);
-        _poolMat.SetTexture("_BaseColorMap", _ramp);
+        if (_tint == null) BuildTint();
+        _poolMat.SetTexture("_BaseColorMap", _tint);
         _poolMat.SetFloat("_Smoothness", Gloss);
         _poolMat.SetFloat("_Metallic", 0f);
         // The see-through layers (the wet ground's darkening, the sky in the puddles) go before the rain, so drops
@@ -488,6 +583,50 @@ internal static class Wet
         r.receiveShadows = lit;
         go.SetActive(false);
         return go;
+    }
+
+    // The puddles in the ground's own material: one part of the mesh for each island, in that island's material with
+    // its palette (as the game and Dice Seasons paint it), so a puddle shows exactly the ground it lies on, darker.
+    static void SendPaper(int polys)
+    {
+        var r = _poolGo.GetComponent<MeshRenderer>();
+        int n = Isles.Count;
+        if (_papersDirty || _paperSubs != n)
+        {
+            _papersDirty = false;
+            var mats = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Material>(n);
+            for (int k = 0; k < n; k++) mats[k] = Isles[k].PaperMat != null ? Isles[k].PaperMat : _poolMat;
+            r.sharedMaterials = mats;
+            _blocksDirty = true;
+        }
+        int nv = polys * Slots;
+        if (_paperSubs != n)
+        {
+            _poolMesh.subMeshCount = n;
+            _paperSubs = n;
+            _poolSent = int.MaxValue;
+        }
+        bool grow = nv >= _poolSent;
+        if (!grow) SetParts(n);
+        _poolMesh.SetVertices(_pv, 0, nv, Quiet);
+        _poolMesh.SetNormals(_pn, 0, nv, Quiet);
+        _poolMesh.SetUVs(0, _pu, 0, nv, Quiet);
+        if (grow) SetParts(n);
+        _poolSent = nv;
+        if (_blocksDirty)
+        {
+            _blocksDirty = false;
+            for (int k = 0; k < n; k++) if (Isles[k].PaperBlock != null) r.SetPropertyBlock(Isles[k].PaperBlock, k);
+        }
+    }
+
+    static void SetParts(int n)
+    {
+        for (int k = 0; k < n; k++)
+        {
+            int from = k < PoolFrom.Count ? PoolFrom[k] : 0, cnt = k < PoolCount.Count ? PoolCount[k] : 0;
+            _poolMesh.SetTriangles(_tris, from * 12, cnt * 12, k, false, 0);
+        }
     }
 
     // Sends this many pieces to a mesh: points (and what goes with them) first when it grows, the triangles first when
@@ -535,8 +674,10 @@ internal static class Wet
         var f = View.Focus;
         float reach = View.Wide * 0.75f + 4f;
         int count = 0;
+        if (!film) { PoolFrom.Clear(); PoolCount.Clear(); }
         foreach (var s in Isles)
         {
+            if (!film) { PoolFrom.Add(count); PoolCount.Add(0); }
             if (!s.Any) continue;
             int x0 = Mathf.Max(s.X0 - 1, (int)((f.x - reach - s.Ox) / Cell)), x1 = Mathf.Min(s.X1, (int)((f.x + reach - s.Ox) / Cell));
             int z0 = Mathf.Max(s.Z0 - 1, (int)((f.z - reach - s.Oz) / Cell)), z1 = Mathf.Min(s.Z1, (int)((f.z + reach - s.Oz) / Cell));
@@ -552,8 +693,9 @@ internal static class Wet
                     if (!View.Visible(mid, 1f)) continue;
                     for (int z = Mathf.Max(z0, tz * 5); z <= Mathf.Min(z1, tz * 5 + 4); z++)
                         for (int x = Mathf.Max(x0, tx * 5); x <= Mathf.Min(x1, tx * 5 + 4); x++)
-                            if (count < max && Cut(s, field, x, z, at, count, film)) count++;
+                            if (count < max) count += Cut(s, field, x, z, at, count, max, film);
                 }
+            if (!film) PoolCount[PoolCount.Count - 1] = count - PoolFrom[PoolFrom.Count - 1];
         }
         if (film)
         {
@@ -569,44 +711,83 @@ internal static class Wet
         // The surface and its sky are worked out now for the new pieces, so they never show unruffled.
         Ripple(Time.time, true);
         Put(PV, _pv, nv); Put(PU, _pu, nv); Put(PN, _pn, nv);
-        Send(_poolMesh, ref _poolSent, count, _pv, null, _pu, _pn);
+        if (PaperBody) SendPaper(count); else Send(_poolMesh, ref _poolSent, count, _pv, null, _pu, _pn);
         Put(SV, _sv, nv); Put(SC, _sc, nv);
         Send(_skyMesh, ref _skySent, count, _sv, _sc, null, null);
         _poolGo.SetActive(count > 0);
         _skyGo.SetActive(count > 0);
+        Reflect(Reflections && count > 0);
     }
 
-    static readonly float[] CX = new float[4], CY = new float[4], CZ = new float[4];
+    static readonly float[] CX = new float[4], CY = new float[4], CZ = new float[4], CG = new float[4];
     static readonly float[] CornerD = new float[4], CornerW = new float[4];
+    static readonly int[] CI = new int[4];
 
     // One square between four cell centres, clipped to where the water is deeper than the threshold (the outline cuts
-    // its sides where the depth crosses it). Writes up to six points into the slots; false if nothing is left.
-    static bool Cut(Isle s, float[] field, int x, int z, float at, int poly, bool film)
+    // its sides where the depth crosses it). Its corners on one level of the ground make one piece; where the square
+    // spans a step of the island, the corners on each level make their own piece, which ends half way to the corner on
+    // the other level, so along a step the edge runs smoothly instead of in square stairs. Pieces written: 0 to 2.
+    static int Cut(Isle s, float[] field, int x, int z, float at, int poly, int max, bool film)
     {
-        int nx = s.Nx, b = poly * Slots;
-        int i0 = z * nx + x, i1 = i0 + 1, i2 = i0 + nx + 1, i3 = i0 + nx;
-        float d0 = field[i0], d1 = field[i1], d2 = field[i2], d3 = field[i3];
-        if (d0 <= at && d1 <= at && d2 <= at && d3 <= at) return false;
-        // Not across a step of the island (it would hang slanted down the cliff).
-        float g0 = s.Gy[i0], g1 = s.Gy[i1], g2 = s.Gy[i2], g3 = s.Gy[i3];
-        if (Mathf.Max(Mathf.Max(g0, g1), Mathf.Max(g2, g3)) - Mathf.Min(Mathf.Min(g0, g1), Mathf.Min(g2, g3)) > 0.08f) return false;
+        int nx = s.Nx;
+        CI[0] = z * nx + x; CI[1] = CI[0] + 1; CI[2] = CI[0] + nx + 1; CI[3] = CI[0] + nx;
+        bool any = false;
+        for (int k = 0; k < 4; k++) { CornerD[k] = field[CI[k]]; any |= CornerD[k] > at; }
+        if (!any) return 0;
         float px = s.Ox + (x + 0.5f) * Cell, pz = s.Oz + (z + 0.5f) * Cell;
-        CornerD[0] = d0; CornerD[1] = d1; CornerD[2] = d2; CornerD[3] = d3;
-        CornerW[0] = s.W[i0]; CornerW[1] = s.W[i1]; CornerW[2] = s.W[i2]; CornerW[3] = s.W[i3];
         CX[0] = px; CX[1] = px + Cell; CX[2] = px + Cell; CX[3] = px;
         CZ[0] = pz; CZ[1] = pz; CZ[2] = pz + Cell; CZ[3] = pz + Cell;
-        CY[0] = Level(s, i0, CornerW[0], film); CY[1] = Level(s, i1, CornerW[1], film);
-        CY[2] = Level(s, i2, CornerW[2], film); CY[3] = Level(s, i3, CornerW[3], film);
-        int n = 0;
+        for (int k = 0; k < 4; k++)
+        {
+            int i = CI[k];
+            CornerW[k] = s.W[i];
+            CG[k] = s.Gy[i];
+            CY[k] = Level(s, i, CornerW[k], film);
+        }
+        int used = 0, made = 0;
+        for (int pass = 0; pass < 2 && poly + made < max; pass++)
+        {
+            int best = -1;
+            for (int k = 0; k < 4; k++)
+                if ((used >> k & 1) == 0 && CornerD[k] > at && (best < 0 || CornerD[k] > CornerD[best])) best = k;
+            if (best < 0) break;
+            int group = 0;
+            for (int k = 0; k < 4; k++)
+                if ((used >> k & 1) == 0 && Mathf.Abs(CG[k] - CG[best]) <= 0.08f) group |= 1 << k;
+            used |= group;
+            if (Piece(s, group, best, at, poly + made, film)) made++;
+        }
+        return made;
+    }
+
+    static bool Piece(Isle s, int group, int lead, float at, int poly, bool film)
+    {
+        int b = poly * Slots, n = 0;
+        float col = 0f, row = -1f;
+        if (!film)
+        {
+            if (PaperBody && s.GroundUv != null) { var g = s.GroundUv[CI[lead]]; col = g.x; row = g.y; }
+            else col = Column(s, CI[lead]);
+        }
+        _row = row;
         for (int k = 0; k < 4; k++)
         {
             int m = (k + 1) & 3;
+            bool gk = (group >> k & 1) != 0, gm = (group >> m & 1) != 0;
             float fa = CornerD[k] - at, fb = CornerD[m] - at;
-            if (fa > 0f) Point(b + n++, CX[k], CY[k], CZ[k], CornerD[k], CornerW[k], film);
-            if ((fa > 0f) != (fb > 0f))
+            bool ink = gk && fa > 0f, inm = gm && fb > 0f;
+            if (ink) Point(b + n++, CX[k], CY[k], CZ[k], CornerD[k], CornerW[k], film, col);
+            if (ink == inm) continue;
+            if (gk && gm)
             {
                 float u = fa / (fa - fb);
-                Point(b + n++, CX[k] + (CX[m] - CX[k]) * u, fa > 0f ? CY[k] : CY[m], CZ[k] + (CZ[m] - CZ[k]) * u, at, CornerW[k] + (CornerW[m] - CornerW[k]) * u, film);
+                Point(b + n++, CX[k] + (CX[m] - CX[k]) * u, ink ? CY[k] : CY[m], CZ[k] + (CZ[m] - CZ[k]) * u, at, CornerW[k] + (CornerW[m] - CornerW[k]) * u, film, col);
+            }
+            else
+            {
+                // Toward a corner on the other level of a step: up to half way, as deep as it is here.
+                int src = ink ? k : m;
+                Point(b + n++, (CX[k] + CX[m]) * 0.5f, CY[src], (CZ[k] + CZ[m]) * 0.5f, CornerD[src], CornerW[src], film, col);
             }
         }
         if (n < 3) return false;
@@ -614,7 +795,7 @@ internal static class Wet
         for (int k = n; k < Slots; k++)
         {
             if (film) { FV[b + k] = FV[b + n - 1]; FC[b + k] = FC[b + n - 1]; }
-            else { PV[b + k] = PV[b + n - 1]; PU[b + k] = PU[b + n - 1]; }
+            else { PV[b + k] = PV[b + n - 1]; PU[b + k] = PU[b + n - 1]; PDep[b + k] = PDep[b + n - 1]; }
         }
         return true;
     }
@@ -627,7 +808,7 @@ internal static class Wet
 
     // (Unity's own vectors and colours are written field by field: their constructors and maths are calls into the
     // game, far too slow for every point every frame.)
-    static void Point(int i, float x, float y, float z, float v, float d, bool film)
+    static void Point(int i, float x, float y, float z, float v, float d, bool film, float col)
     {
         if (film)
         {
@@ -640,11 +821,269 @@ internal static class Wet
         else
         {
             PV[i].x = x; PV[i].y = y; PV[i].z = z;
-            PU[i].x = Mathf.Clamp01((d - PoolAt) / 0.02f); PU[i].y = 0.5f;
+            // The colour strip: across, the ground's palette cell under it; down, how deep (darker deeper).
+            float deep = Mathf.Clamp01((d - PoolAt) / 0.02f);
+            PDep[i] = deep;
+            PU[i].x = col; PU[i].y = _row >= 0f ? _row : (deep * (Rows - 1) + 0.5f) / Rows;
         }
     }
 
-    public static float SkyCover = 1f;
+    // ---- the colour of the ground under the water ----
+
+    const int PalW = 65, Rows = 16;          // 64 palette cells and one for ground of unknown colour
+    static readonly int TintId = Shader.PropertyToID("_ColorTint");
+    static bool _papersDirty = true, _blocksDirty = true;
+    static readonly List<int> PoolFrom = new(), PoolCount = new();
+    static int _paperSubs;
+    static readonly int PaletteId = Shader.PropertyToID("_ColorPalette");
+    static Texture2D _tint;
+    static bool _tintDirty = true;
+    static MaterialPropertyBlock _block;
+    static readonly float[] PDep = new float[MaxPool * Slots];
+    static float _row;
+
+    static float Column(Isle s, int i)
+    {
+        int cell = s.Pal != null ? s.Pal[i] : 255;
+        if (cell >= 64) cell = 64;
+        int width = Mathf.Max(1, Isles.Count) * PalW;
+        return (s.Slot * PalW + cell + 0.5f) / width;
+    }
+
+    // Which palette cell the island's ground shows in each cell of the grid: from its own mesh (the top surface only,
+    // not the sides of its steps), at the middle of each cell.
+    static void GroundCells(Isle s)
+    {
+        var pal = new byte[s.Nx * s.Nz];
+        System.Array.Fill(pal, (byte)255);
+        s.Pal = pal;
+        s.MeshY = null;
+        s.GroundUv = null;
+        s.MeshId = 0;
+        var mf = s.G.groundMeshFilter;
+        var mesh = mf != null ? mf.sharedMesh : null;
+        if (mesh == null || !mesh.isReadable) return;
+        var verts = mesh.vertices;
+        var uvs = mesh.uv;
+        var tris = mesh.triangles;
+        if (verts == null || uvs == null || tris == null || uvs.Length != verts.Length) return;
+        var m = mf.transform.localToWorldMatrix;
+        int nv = verts.Length;
+        var wx = new float[nv]; var wy = new float[nv]; var wz = new float[nv]; var tu = new float[nv]; var tv = new float[nv];
+        for (int i = 0; i < nv; i++)
+        {
+            var v = verts[i];
+            wx[i] = m.m00 * v.x + m.m01 * v.y + m.m02 * v.z + m.m03;
+            wy[i] = m.m10 * v.x + m.m11 * v.y + m.m12 * v.z + m.m13;
+            wz[i] = m.m20 * v.x + m.m21 * v.y + m.m22 * v.z + m.m23;
+            var uv = uvs[i];
+            tu[i] = uv.x; tv[i] = uv.y;
+        }
+        var top = new float[pal.Length];
+        System.Array.Fill(top, -1e9f);
+        var uvAt = new UV2[pal.Length];
+        int nt = tris.Length, nx = s.Nx, nz = s.Nz;
+        var T = new int[nt];
+        for (int i = 0; i < nt; i++) T[i] = tris[i];
+        for (int t = 0; t + 2 < nt; t += 3)
+        {
+            int ia = T[t], ib = T[t + 1], ic = T[t + 2];
+            float ax = wx[ia], ay = wy[ia], az = wz[ia], bx = wx[ib], by = wy[ib], bz = wz[ib], cx = wx[ic], cy = wy[ic], cz = wz[ic];
+            float e1x = bx - ax, e1y = by - ay, e1z = bz - az, e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+            float nxx = e1y * e2z - e1z * e2y, nyy = e1z * e2x - e1x * e2z, nzz = e1x * e2y - e1y * e2x;
+            float len = Mathf.Sqrt(nxx * nxx + nyy * nyy + nzz * nzz);
+            if (len < 1e-8f || nyy < 0.5f * len) continue;          // only faces that look up, not walls or overhangs
+            float den = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+            if (Mathf.Abs(den) < 1e-9f) continue;
+            float minx = Mathf.Min(ax, Mathf.Min(bx, cx)), maxx = Mathf.Max(ax, Mathf.Max(bx, cx));
+            float minz = Mathf.Min(az, Mathf.Min(bz, cz)), maxz = Mathf.Max(az, Mathf.Max(bz, cz));
+            int x0 = Mathf.Max(0, Mathf.CeilToInt((minx - s.Ox) / Cell - 0.5f)), x1 = Mathf.Min(nx - 1, Mathf.FloorToInt((maxx - s.Ox) / Cell - 0.5f));
+            int z0 = Mathf.Max(0, Mathf.CeilToInt((minz - s.Oz) / Cell - 0.5f)), z1 = Mathf.Min(nz - 1, Mathf.FloorToInt((maxz - s.Oz) / Cell - 0.5f));
+            for (int z = z0; z <= z1; z++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    float qx = s.Ox + (x + 0.5f) * Cell, qz = s.Oz + (z + 0.5f) * Cell;
+                    float l1 = ((bz - cz) * (qx - cx) + (cx - bx) * (qz - cz)) / den;
+                    float l2 = ((cz - az) * (qx - cx) + (ax - cx) * (qz - cz)) / den;
+                    float l3 = 1f - l1 - l2;
+                    if (l1 < -1e-4f || l2 < -1e-4f || l3 < -1e-4f) continue;
+                    int i = z * nx + x;
+                    float y = l1 * ay + l2 * by + l3 * cy;
+                    if (y <= top[i]) continue;
+                    top[i] = y;
+                    float u = l1 * tu[ia] + l2 * tu[ib] + l3 * tu[ic], v = l1 * tv[ia] + l2 * tv[ib] + l3 * tv[ic];
+                    int px = Mathf.Clamp((int)Mathf.Floor(u * 8f), 0, 7), py = Mathf.Clamp((int)Mathf.Floor(v * 8f), 0, 7);
+                    pal[i] = (byte)(py * 8 + px);
+                    uvAt[i].x = u; uvAt[i].y = v;
+                }
+        }
+        bool any = false;
+        var counts = new int[64];
+        for (int i = 0; i < top.Length; i++) { if (top[i] < -1e8f) top[i] = float.NaN; else { any = true; counts[pal[i]]++; } }
+        s.MeshY = any ? top : null;
+        int common = 0;
+        for (int c = 1; c < 64; c++) if (counts[c] > counts[common]) common = c;
+        var cu = new UV2(((common & 7) + 0.5f) / 8f, ((common >> 3) + 0.5f) / 8f);
+        for (int i = 0; i < top.Length; i++) if (pal[i] == 255) uvAt[i] = cu;
+        s.GroundUv = uvAt;
+        var check = Signature(mesh);
+        s.MeshId = check.id; s.UvHash = check.hash;
+    }
+
+    static (int id, int hash) Signature(Mesh mesh)
+    {
+        var uv = mesh.uv;
+        int h = mesh.vertexCount;
+        if (uv != null)
+            for (int i = 0; i < uv.Length; i++) { var u = uv[i]; h = h * 31 + ((int)(u.x * 8f) << 3 | (int)(u.y * 8f)); }
+        return (mesh.GetInstanceID(), h);
+    }
+
+    // Whether the island's ground mesh was swapped or repainted since its colours were read.
+    static void CheckMesh(Isle s)
+    {
+        if (s.Pal == null) return;
+        var mf = s.G.groundMeshFilter;
+        var mesh = mf != null ? mf.sharedMesh : null;
+        if (mesh == null || !mesh.isReadable) return;
+        var check = Signature(mesh);
+        if (check.id == s.MeshId && check.hash == s.UvHash) return;
+        s.Pal = null;
+        s.Row = 0;
+        s.Urgent = true;
+    }
+
+    // The island's palette as it is now (Dice Seasons recolours it through the renderer, so it is read from there),
+    // in linear colour.
+    static void ReadPalette(Isle s)
+    {
+        var mf = s.G.groundMeshFilter;
+        var r = mf != null ? mf.GetComponent<MeshRenderer>() : null;
+        if (r == null) return;
+        // The puddles drawn in the ground's own material (see MakeLook): the same palette, darkened as wet ground is.
+        s.PaperBlock ??= new MaterialPropertyBlock();
+        r.GetPropertyBlock(s.PaperBlock);
+        var tintNow = s.PaperBlock.isEmpty ? Color.white : s.PaperBlock.GetColor(TintId);
+        if (tintNow.r + tintNow.g + tintNow.b < 0.01f) tintNow = Color.white;
+        s.PaperBlock.SetColor(TintId, new Color(tintNow.r * WetEdge, tintNow.g * WetEdge, tintNow.b * WetEdge, 1f));
+        if (s.PaperMat == null || s.PaperMat.Pointer != r.sharedMaterial.Pointer) { s.PaperMat = r.sharedMaterial; _papersDirty = true; }
+        _blocksDirty = true;
+        _block ??= new MaterialPropertyBlock();
+        r.GetPropertyBlock(_block);
+        Texture tex = _block.GetTexture(PaletteId);
+        var mat = r.sharedMaterial;
+        if (tex == null && mat != null && mat.HasProperty(PaletteId)) tex = mat.GetTexture(PaletteId);
+        if (tex == null) return;
+        var t2 = tex.TryCast<Texture2D>();
+        Texture2D read = t2 != null && t2.isReadable ? t2 : null, copy = null;
+        if (read == null)
+        {
+            // The game's own palette never changes: read back from the graphics card once.
+            if (s.HasColours && s.PaletteTex == tex.GetInstanceID()) return;
+            int w = tex.width, h = tex.height;
+            var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            var before = RenderTexture.active;
+            Graphics.Blit(tex, rt);
+            RenderTexture.active = rt;
+            copy = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
+            copy.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+            copy.Apply(false);
+            RenderTexture.active = before;
+            RenderTexture.ReleaseTemporary(rt);
+            read = copy;
+        }
+        bool changed = !s.HasColours;
+        for (int c = 0; c < 64; c++)
+        {
+            var px = read.GetPixelBilinear(((c & 7) + 0.5f) / 8f, ((c >> 3) + 0.5f) / 8f);
+            var lin = new Color(Mathf.Pow(px.r, 2.2f), Mathf.Pow(px.g, 2.2f), Mathf.Pow(px.b, 2.2f), 1f);
+            var old = s.Colours[c];
+            if (Mathf.Abs(old.r - lin.r) + Mathf.Abs(old.g - lin.g) + Mathf.Abs(old.b - lin.b) > 0.004f) changed = true;
+            s.Colours[c] = lin;
+        }
+        if (copy != null) Object.Destroy(copy);
+        s.PaletteTex = tex.GetInstanceID();
+        s.HasColours = true;
+        if (changed) _tintDirty = true;
+    }
+
+    // The colour strip the puddles are drawn with: for each island and palette cell, wet ground at the shallow edge
+    // (darker, as soaked soil is), the ground ever darker and the water's own dark tint toward the deep middle.
+    static void BuildTint()
+    {
+        _tintDirty = false;
+        int width = Mathf.Max(1, Isles.Count) * PalW;
+        if (_tint == null || _tint.width != width)
+        {
+            if (_tint != null) Object.Destroy(_tint);
+            _tint = new Texture2D(width, Rows, TextureFormat.RGBA32, false, true) { name = "dice-weather-puddle-colour", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+            _tint.hideFlags = HideFlags.HideAndDontSave;
+            if (_poolMat != null) _poolMat.SetTexture("_BaseColorMap", _tint);
+        }
+        var px = new Color[width * Rows];
+        var mud = new Color(0.075f, 0.062f, 0.05f);
+        foreach (var s in Isles)
+        {
+            // The unknown cell: the island's commonest ground colour, or mud.
+            var common = mud;
+            if (s.HasColours && s.Pal != null)
+            {
+                var counts = new int[64];
+                foreach (var b in s.Pal) if (b < 64) counts[b]++;
+                int best = -1;
+                for (int c = 0; c < 64; c++) if (counts[c] > 0 && (best < 0 || counts[c] > counts[best])) best = c;
+                if (best >= 0) common = Shown(s, best);
+            }
+            for (int c = 0; c < PalW; c++)
+            {
+                var g = c < 64 && s.HasColours ? Shown(s, c) : common;
+                var edge = new Color(g.r * WetEdge, g.g * WetEdge, g.b * WetEdge);
+                var deep = new Color(g.r * WetDeep + 0.008f, g.g * WetDeep + 0.011f, g.b * WetDeep + 0.015f);
+                for (int k = 0; k < Rows; k++)
+                {
+                    float f = k / (Rows - 1f);
+                    f = f * f * (3f - 2f * f);
+                    px[k * width + s.Slot * PalW + c] = new Color(edge.r + (deep.r - edge.r) * f, edge.g + (deep.g - edge.g) * f, edge.b + (deep.b - edge.b) * f, 1f);
+                }
+            }
+        }
+        _tint.SetPixels(px);
+        _tint.Apply(false);
+    }
+
+    // For the plain lit puddles only (PaperBody off): a guess at the colour the ground shows for a palette cell, half
+    // its own and half the one under it in the palette. The game's paper shader does more than look its cell up (on a
+    // Viking island this guess matches, on a green one it does not), which is why the puddles are normally drawn in
+    // the ground's own material.
+    static Color Shown(Isle s, int c)
+    {
+        var a = s.Colours[c];
+        if (RowMix <= 0f) return a;
+        var b = s.Colours[(((c >> 3) + 7) & 7) * 8 + (c & 7)];
+        return new Color(a.r + (b.r - a.r) * RowMix, a.g + (b.g - a.g) * RowMix, a.b + (b.b - a.b) * RowMix, 1f);
+    }
+
+    public static float WetEdge = 0.55f, WetDeep = 0.28f, RowMix = 0.5f;
+    public static void Retint() { _tintDirty = true; foreach (var s in Isles) s.NextPalette = 0f; }
+
+    public static float SkyCover = 1f, SkyBoost = 2.2f, DeepDark = 0.5f, Glint = 1.2f;
+
+    // How much sun the tile under a puddle piece gets.
+    static float SunAt(int p)
+    {
+        for (int k = 0; k < Isles.Count && k < PoolFrom.Count; k++)
+        {
+            if (p < PoolFrom[k] || p >= PoolFrom[k] + PoolCount[k]) continue;
+            var s = Isles[k];
+            if (s.SunLit == null) return 1f;
+            int x = (int)(PV[p * Slots].x - s.Ox), z = (int)(PV[p * Slots].z - s.Oz), tx = s.Nx / 5;
+            if (x < 0 || z < 0 || x >= tx || z >= s.Nz / 5) return 1f;
+            return s.SunLit[z * tx + x];
+        }
+        return 1f;
+    }
+    public static bool PaperBody = true;
+    public static void Rebuild() => DropLook();
     static readonly float[] CosT = MakeCos(), NoiseT = MakeNoise();
     const int CosN = 4096, NoiseN = 256;
 
@@ -734,17 +1173,21 @@ internal static class Wet
         float lit = Mathf.Lerp(1f, 0.07f, night) * (1f - 0.45f * storm);
         blue *= lit; puff *= lit;
         if (night > 0.5f) { blue = Color.Lerp(blue, NightSky, (night - 0.5f) * 2f); puff = Color.Lerp(puff, NightCloud, (night - 0.5f) * 2f); }
-        // At night a moonlit blue like the sea's (not black holes in the ground), a little thinner so the glints of the
-        // lamps and lit windows in the water underneath show (the lit layer reflects the real lights).
-        float cover = SkyCover * (1f - 0.35f * night);
+        // Water mirrors little of the sky seen from above and much of it seen flat (Fresnel); a little more than true,
+        // so the sky reads in it. At night a faint moonlit sheen, so puddles are not black holes in the ground.
+        float cover = SkyCover, moon = night * 0.08f;
         // How much of the sky is cloud: a few puffs on a clear day, most of it under a storm.
         float covered = Mathf.Clamp01(0.08f + 0.85f * cloud);
         float edge0 = 1f - covered, ox = -wind.x * t * 0.6f, oz = -wind.z * t * 0.6f;
         float br = blue.r, bg = blue.g, bb = blue.b, pr = puff.r, pg = puff.g, pb = puff.b;
         float ex = eye.x, ey = eye.y, ez = eye.z;
+        // The sun glinting off the ripples where it reaches (see Shade): its colour, not through cloud, not at night.
+        float sunOut = Mathf.Clamp01(toSun.y / 0.06f) * (1f - night) * (1f - Mathf.Clamp01(cloud * 1.3f)) * (1f - storm) * Glint;
+        float lx = toSun.x, ly = toSun.y, lz = toSun.z, gr = sunC.r * sunOut, gg = sunC.g * sunOut, gb = sunC.b * sunOut;
         for (int p = 0; p < _poolUsed; p++)
         {
             int b = p * Slots, n = PolyN[p];
+            float sun = sunOut > 0f ? SunAt(p) : 0f;
             for (int i = b; i < b + n; i++)
             {
                 float px = PV[i].x, py = PV[i].y, pz = PV[i].z, nx = PN[i].x, ny = PN[i].y, nz = PN[i].z;
@@ -752,17 +1195,29 @@ internal static class Wet
                 float il = 1f / Mathf.Sqrt(vx * vx + vy * vy + vz * vz);
                 vx *= il; vy *= il; vz *= il;
                 float dn = vx * nx + vy * ny + vz * nz;
-                float g = 1f - Mathf.Clamp01(-dn);
-                float f = 0.36f + 0.5f * g * g;
+                float g = 1f - Mathf.Clamp01(-dn), g2 = g * g;
+                float f = Mathf.Min(1f, (0.04f + 0.96f * g2 * g2 * g) * SkyBoost);
                 // Where the mirrored ray meets the clouds' height (about 8 above), a pattern drifting with the wind.
                 float rx = vx - 2f * dn * nx, ry = Mathf.Max(0.15f, vy - 2f * dn * ny), rz = vz - 2f * dn * nz;
                 float cx = (px + rx / ry * 8f + ox) * 0.09f, cz = (pz + rz / ry * 8f + oz) * 0.09f;
                 float k = Smooth(cx + 11.3f, cz + 47.9f) * 0.7f + Smooth(cx * 2.7f + 3.3f, cz * 2.7f + 8.1f) * 0.3f;
                 float m = Mathf.Clamp01((k - edge0) / 0.22f);
                 m = m * m * (3f - 2f * m);
-                float depth = Mathf.Clamp01(PU[i].x / 0.25f);
-                float a = Mathf.Sqrt(Mathf.Clamp01(f * (0.3f + 0.7f * depth) * cover));
-                SC[i].r = (br + (pr - br) * m) * a; SC[i].g = (bg + (pg - bg) * m) * a; SC[i].b = (bb + (pb - bb) * m) * a; SC[i].a = a;
+                float depth = Mathf.Clamp01(PDep[i] * 4f);
+                // How much sky (w), and over the ground's own colour how much darker the deeper (dark): drawn as
+                // under * (1 - w) * (1 - dark) + sky * w (the layer's alpha is squared by its shader).
+                float w = Mathf.Clamp01((f + moon) * (0.45f + 0.55f * depth) * cover);
+                float dark = PaperBody ? DeepDark * Mathf.SmoothStep(0f, 1f, PDep[i]) : 0f;
+                float a2 = 1f - (1f - w) * (1f - dark), a = Mathf.Sqrt(a2);
+                float glint = 0f;
+                if (sun > 0.01f && PaperBody)
+                {
+                    float rd = (vx - 2f * dn * nx) * lx + (vy - 2f * dn * ny) * ly + (vz - 2f * dn * nz) * lz;
+                    if (rd > 0.95f) { float q = (rd - 0.95f) / 0.05f; q *= q; glint = q * q * sun * (0.4f + 0.6f * depth); }
+                }
+                if (glint > 0.001f && a < 0.25f) a = 0.25f;
+                float sk = a > 1e-4f ? w / a : 0f, gk = a > 1e-4f ? glint / a : 0f;
+                SC[i].r = (br + (pr - br) * m) * sk + gr * gk; SC[i].g = (bg + (pg - bg) * m) * sk + gg * gk; SC[i].b = (bb + (pb - bb) * m) * sk + gb * gk; SC[i].a = a;
             }
             for (int i = b + n; i < b + Slots; i++) SC[i] = SC[b + n - 1];
         }
@@ -770,6 +1225,7 @@ internal static class Wet
 
     static void Hide()
     {
+        Reflect(false);
         if (_filmGo != null && _filmGo.activeSelf) _filmGo.SetActive(false);
         if (_poolGo != null && _poolGo.activeSelf) _poolGo.SetActive(false);
         if (_skyGo != null && _skyGo.activeSelf) _skyGo.SetActive(false);
@@ -779,7 +1235,53 @@ internal static class Wet
 
     public static void Restyle() { if (_poolMat != null) _poolMat.SetFloat("_Smoothness", Gloss); }
 
+    // Screen-space reflections, so puddles mirror the houses, trees and lights round them (test: wet's fourth number).
+    public static bool Reflections;
+    static GameObject _ssrGo;
+    static bool _ssrOn;
+
+    public static void Reflect(bool on)
+    {
+        if (on == _ssrOn) return;
+        if (on)
+        {
+            if (!CameraBits.Want(UnityEngine.Rendering.HighDefinition.FrameSettingsField.SSR, true)) return;
+            if (_ssrGo == null)
+            {
+                _ssrGo = new GameObject("dice-weather-puddle-reflections");
+                Object.DontDestroyOnLoad(_ssrGo);
+                var vol = _ssrGo.AddComponent<Volume>();
+                var profile = ScriptableObject.CreateInstance(Il2CppInterop.Runtime.Il2CppType.Of<VolumeProfile>()).Cast<VolumeProfile>();
+                profile.name = "dice-weather-puddle-reflections";
+                var ssr = profile.Add(Il2CppInterop.Runtime.Il2CppType.Of<UnityEngine.Rendering.HighDefinition.ScreenSpaceReflection>(), false).Cast<UnityEngine.Rendering.HighDefinition.ScreenSpaceReflection>();
+                ssr.enabled.overrideState = true; ssr.enabled.value = true;
+                ssr.m_MinSmoothness.overrideState = true; ssr.m_MinSmoothness.value = 0.86f;
+                ssr.m_SmoothnessFadeStart.overrideState = true; ssr.m_SmoothnessFadeStart.value = 0.9f;
+                ssr.reflectSky.overrideState = true; ssr.reflectSky.value = true;
+                ssr.depthBufferThickness.overrideState = true; ssr.depthBufferThickness.value = 0.06f;
+                vol.isGlobal = true;
+                vol.priority = 63f;
+                vol.sharedProfile = profile;
+            }
+            _ssrGo.SetActive(true);
+        }
+        else
+        {
+            CameraBits.Want(UnityEngine.Rendering.HighDefinition.FrameSettingsField.SSR, false);
+            if (_ssrGo != null) _ssrGo.SetActive(false);
+        }
+        _ssrOn = on;
+    }
+
     public static void Clear()
+    {
+        DropLook();
+        Isles.Clear();
+        _total = 0f;
+    }
+
+    // Takes down what the water is drawn with (made again when next drawn), keeping the water itself.
+    static void DropLook()
     {
         if (_filmGo != null) Object.Destroy(_filmGo);
         if (_poolGo != null) Object.Destroy(_poolGo);
@@ -790,12 +1292,13 @@ internal static class Wet
         if (_filmMesh != null) Object.Destroy(_filmMesh);
         if (_poolMesh != null) Object.Destroy(_poolMesh);
         if (_poolMat != null) Object.Destroy(_poolMat);
-        if (_ramp != null) Object.Destroy(_ramp);
-        _filmGo = _poolGo = null; _filmMesh = _poolMesh = null; _poolMat = null; _ramp = null;
+        if (_tint != null) Object.Destroy(_tint);
+        _filmGo = _poolGo = null; _filmMesh = _poolMesh = null; _poolMat = null; _tint = null;
+        _paperSubs = 0; _papersDirty = _blocksDirty = true;
+        _tintDirty = true;
+        Reflect(false);
         _filmUsed = _poolUsed = 0;
         _filmSent = _poolSent = _skySent = 0;
-        Isles.Clear();
-        _total = 0f;
     }
 
     // Test: pour this much water (depth) onto the ground round the view.
@@ -815,6 +1318,43 @@ internal static class Wet
                     Wake(s, i);
                 }
     }
+
+    // Test: what the puddles take the ground's colour from on the island under the view, and whether reading the
+    // ground again now would find anything different (it should not).
+    public static string Colours()
+    {
+        var s = IsleAt(View.Focus, out int at);
+        if (s == null) return "puddle colours: no island under the view";
+        var sb = new System.Text.StringBuilder($"puddle colours: island {s.Slot}, palette read {s.HasColours}, cells known {s.Pal != null}, heights from the mesh {s.MeshY != null}");
+        if (s.Pal == null) return sb.ToString();
+        var oldPal = s.Pal; var oldY = s.MeshY;
+        GroundCells(s);
+        int dp = 0, dy = 0, sea = 0;
+        var counts = new int[256];
+        for (int i = 0; i < oldPal.Length; i++)
+        {
+            if (oldPal[i] != s.Pal[i]) dp++;
+            float a = oldY != null ? oldY[i] : float.NaN, b = s.MeshY != null ? s.MeshY[i] : float.NaN;
+            if (float.IsNaN(a) != float.IsNaN(b) || (!float.IsNaN(a) && Mathf.Abs(a - b) > 0.001f)) dy++;
+            if (s.Kind[i] == 2) sea++;
+            if (s.Kind[i] == 0) counts[s.Pal[i]]++;
+        }
+        int lit = 0, tiles = 0;
+        if (s.SunLit != null) foreach (var v in s.SunLit) { if (v < 0.5f) lit++; tiles++; }
+        sb.Append($"; tiles in a building's shade {lit}/{tiles}");
+        sb.Append($"; a fresh read differs in {dp} cells' colour and {dy} heights; {sea} sea cells; under the view cell {s.Pal[at]}; most of the ground:");
+        for (int k = 0; k < 4; k++)
+        {
+            int best = -1;
+            for (int c = 0; c < 256; c++) if (counts[c] > 0 && (best < 0 || counts[c] > counts[best])) best = c;
+            if (best < 0) break;
+            sb.Append($" cell {best} x{counts[best]} {(best < 64 ? Hex(Shown(s, best)) : "?")}");
+            counts[best] = 0;
+        }
+        return sb.ToString();
+    }
+
+    static string Hex(Color c) => $"#{(int)(Mathf.Pow(c.r, 1f / 2.2f) * 255):X2}{(int)(Mathf.Pow(c.g, 1f / 2.2f) * 255):X2}{(int)(Mathf.Pow(c.b, 1f / 2.2f) * 255):X2}";
 
     public static string Describe()
     {

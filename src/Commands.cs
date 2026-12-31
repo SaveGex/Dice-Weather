@@ -233,11 +233,21 @@ internal static class Commands
                         break;
                     case "soak": Wet.Soak(a.Length > 0 ? float.Parse(a[0], Inv) : 0.02f); break;
                     case "wet":
-                        // wet [GLOSS]: tune the puddles' gloss and say how much water lies about (test).
-                        if (a.Length > 0) { Wet.Gloss = float.Parse(a[0], Inv); Wet.Restyle(); }
-                        if (a.Length > 1) Wet.SkyCover = float.Parse(a[1], Inv);
-                        if (a.Length > 2) Wet.FilmCover = float.Parse(a[2], Inv);
+                        // wet [GLOSS SKYCOVER FILMCOVER SSR SKYBOOST WETEDGE WETDEEP ROWMIX PAPER DEEPDARK GLINT] (-1 leaves one): tune the puddles and say
+                        // how much water lies about (test).
+                        if (a.Length > 0 && a[0] != "-1") { Wet.Gloss = float.Parse(a[0], Inv); Wet.Restyle(); }
+                        if (a.Length > 1 && a[1] != "-1") Wet.SkyCover = float.Parse(a[1], Inv);
+                        if (a.Length > 2 && a[2] != "-1") Wet.FilmCover = float.Parse(a[2], Inv);
+                        if (a.Length > 3 && a[3] != "-1") Wet.Reflections = a[3] != "0";
+                        if (a.Length > 4 && a[4] != "-1") Wet.SkyBoost = float.Parse(a[4], Inv);
+                        if (a.Length > 5 && a[5] != "-1") { Wet.WetEdge = float.Parse(a[5], Inv); Wet.Retint(); }
+                        if (a.Length > 6 && a[6] != "-1") { Wet.WetDeep = float.Parse(a[6], Inv); Wet.Retint(); }
+                        if (a.Length > 7 && a[7] != "-1") { Wet.RowMix = float.Parse(a[7], Inv); Wet.Retint(); }
+                        if (a.Length > 8 && a[8] != "-1") { Wet.PaperBody = a[8] != "0"; Wet.Rebuild(); }
+                        if (a.Length > 9 && a[9] != "-1") Wet.DeepDark = float.Parse(a[9], Inv);
+                        if (a.Length > 10 && a[10] != "-1") Wet.Glint = float.Parse(a[10], Inv);
                         Plugin.L.LogInfo(Wet.Describe());
+                        if (a.Length == 0) Plugin.L.LogInfo(Wet.Colours());
                         break;
                     case "sway":
                         // sway HEIGHTCUT POWERCUT: how much a storm lowers the trees' wind height and bend power (test).
