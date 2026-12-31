@@ -36,24 +36,36 @@ internal static class Overcast
     {
         float want = Plugin.Clouds.Value ? Sky.CloudLevel : 0f;
         _level = Mathf.MoveTowards(_level, want, dt * 0.05f);
-        if (_level <= 0.001f && !_have) return;
+        // From above the clouds (the camera far out) fair-weather clouds would hide the map: fewer of them there.
+        float camY = View.Cam != null ? ((Vector3)View.Cam.transform.position).y : 40f;
+        float fairWant = Sun.Fair * Mathf.Lerp(1f, 0.3f, Mathf.SmoothStep(0f, 1f, (camY - 55f) / 35f));
+        _fair = Sun.TestFair >= 0f ? fairWant : Mathf.MoveTowards(_fair, fairWant, dt * 0.05f);
+        // Fair-weather clouds on a clear day: some way toward a cloudy sky's cover, but not its colour or wind.
+        float cover = Mathf.Max(_level, _fair * FairDepth);
+        if (cover <= 0.001f && !_have) return;
         if (!Find()) return;
         var p = _clouds.parameters;
-        p.maskThreshold = Mathf.Lerp(_orig.maskThreshold, 0.22f, _level);
-        p.maskTransition = Mathf.Lerp(_orig.maskTransition, 0.45f, _level);
+        p.maskThreshold = Mathf.Min(Mathf.Lerp(_orig.maskThreshold, 0.22f, _level), Mathf.Lerp(_orig.maskThreshold, FairThreshold, _fair));
+        p.maskTransition = Mathf.Lerp(_orig.maskTransition, 0.45f, cover);
         p.windSpeed = _orig.windSpeed * (1f + _level * 1.5f);
+        // The game leaves its clouds' shadows off; by day they drift over the land.
+        p.castShadows = _orig.castShadows || Day.NightLevel < 0.9f;
         _clouds.parameters = p;
         float dark = Mathf.Clamp01(Sky.StormLevel * 0.5f + Sky.RainLevel * 0.25f);
         if (_clouds.material != null) _clouds.material.SetColor(Tint, Color.Lerp(_origTint, new Color(0.45f, 0.48f, 0.55f, _origTint.a), dark));
         // Only rain and storms dim the sun; on a cloudy day it shines through the gaps and the clouds' shadows drift
         // over the islands.
         _cycle.targetCloudiness = Mathf.Max(_origCloudiness, Mathf.Clamp01(Sky.StormLevel * 0.85f + Sky.RainLevel * 0.45f));
-        if (_level <= 0.001f) Restore();
+        if (cover <= 0.001f) Restore();
     }
+
+    static float _fair;
+    public static float FairDepth = 1f, FairThreshold = 0.14f;
 
     public static void Restore()
     {
         _level = 0f;
+        _fair = 0f;
         if (!_have) return;
         if (_clouds != null)
         {

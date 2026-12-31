@@ -184,6 +184,22 @@ internal static class Thunder
         return best;
     }
 
+    // The broken cloud round a storm, well past its darkness: 1 near it, thinning to nothing at nearly three times its
+    // size.
+    public static float FringeAt(Vector3 p, float t)
+    {
+        float best = 0f;
+        foreach (var c in Cells)
+        {
+            float g = c.Grown(t);
+            if (g <= 0f) continue;
+            var o = c.Centre(t);
+            float d = Mathf.Sqrt((p.x - o.x) * (p.x - o.x) + (p.z - o.z) * (p.z - o.z)) / c.Radius;
+            best = Mathf.Max(best, g * (0.6f + 0.4f * c.Power) * (1f - Smooth(1.3f, 2.8f, d)));
+        }
+        return best;
+    }
+
     public static float RainAt(Vector3 p, float t)
     {
         float best = 0f;
@@ -197,6 +213,8 @@ internal static class Thunder
             // A ragged edge.
             d *= 0.9f + 0.25f * Noise.Perlin(Mathf.Atan2(dz, dx) * 1.3f + c.Id * 3.7f, t * 0.05f);
             best = Mathf.Max(best, r * (0.6f + 0.4f * c.Power) * (1f - Smooth(0.5f, 1f, d)));
+            // A drizzle past the edge of the rain, under the broken cloud round the storm.
+            best = Mathf.Max(best, r * 0.1f * (1f - Smooth(1f, 1.45f, d)));
         }
         return best;
     }
@@ -211,7 +229,7 @@ internal static class Thunder
             if (r <= 0f) continue;
             var o = c.Centre(t);
             float d = Mathf.Sqrt((p.x - o.x) * (p.x - o.x) + (p.z - o.z) * (p.z - o.z));
-            if (d < c.Radius + reach * 1.42f) best = Mathf.Max(best, r * (0.6f + 0.4f * c.Power));
+            if (d < c.Radius * 1.45f + reach * 1.42f) best = Mathf.Max(best, r * (0.6f + 0.4f * c.Power));
         }
         return best;
     }
@@ -537,7 +555,7 @@ internal static class Thunder
             var at = View.Focus + new Vector3((Rnd * 2f - 1f) * half, 0f, (Rnd * 2f - 1f) * half);
             var o = near.Centre(t);
             if ((at - o).magnitude > near.Radius * 0.85f || NearLand(at)) continue;
-            var wind = Wind.Dir * (2f + 3f * best);
+            var wind = Wind.At(at, t) * 2.5f + Wind.Dir * (1.5f * best);
             // A crest breaking: a short burst of fine white spray blown downwind.
             for (int s = 0; s < 6; s++)
                 Bits.Spray(new Vector3(at.x + (Rnd - 0.5f) * 0.5f, Ground.WaterLevel + 0.04f, at.z + (Rnd - 0.5f) * 0.5f),

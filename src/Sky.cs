@@ -67,6 +67,7 @@ internal static class Sky
     public static void Off()
     {
         Plugin.Try("day off", Day.Restore);
+        Plugin.Try("sun off", Sun.Restore);
         Plugin.Try("fog off", Haze.Restore);
         Plugin.Try("clouds off", Overcast.Restore);
         Plugin.Try("storm off", Storm.Clear);
@@ -207,15 +208,16 @@ internal static class Sky
         float target = (_forced != null ? 1f : Envelope(t)) * Strength;   // a forced preview is at its height at once
         Level = Mathf.MoveTowards(Level, target, dt * (_forced != null ? 0.3f : 0.06f));
         Day.Frame(dt, t);
+        Sun.Frame(dt, t);
         Night.Frame(dt, t); Driver.Lap(2);
         Fires.Frame(dt, t);
         Thunder.Frame(dt, t);
         Haze.Frame(dt, t); Driver.Lap(3);
         Overcast.Frame(dt, t);
-        Storm.Frame(dt, t);
-        Wet.Frame(dt, t);
+        Storm.Frame(dt, t); Driver.Lap(4);
+        Wet.Frame(dt, t); Driver.Lap(6);
         Sway.Frame(dt, t);
-        Bits.Frame(dt, t); Driver.Lap(4);
+        Bits.Frame(dt, t); Rain.Frame(dt, t); Driver.Lap(4);
         Twister.Frame(dt, t); Driver.Lap(5);
     }
 

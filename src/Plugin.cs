@@ -16,7 +16,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string Id = "dicekingdoms.weather", Number = "0.1.0";
     internal static ManualLogSource L;
-    internal static ConfigEntry<bool> TestCommands, AutoUpdate, DayNight, Fog, Clouds, Rain, Lightning, Gusts, Twisters, StormSea, NightLights, NightMist, WetGround, FireLight;
+    internal static ConfigEntry<bool> TestCommands, AutoUpdate, DayNight, Fog, Clouds, Rain, Lightning, Gusts, Twisters, StormSea, NightLights, NightMist, WetGround, FireLight, Sunlight;
     internal static ConfigEntry<float> FogMax, Storminess, HarvestHour, DisastersHour, BuildHour, CombatHour;
     // Plan B: one key turns every effect off at once, in the middle of a match.
     internal static bool AllOff;
@@ -43,7 +43,8 @@ public sealed class Plugin : BasePlugin
         NightLights = Config.Bind("Effects", "NightLights", true, "At night light falls from the lit windows (the nearest with shadows), torches burn on the towers and villagers carry lanterns.");
         FireLight = Config.Bind("Effects", "FireLight", true, "Burning buildings show flames, embers and flares, and cast a warm flickering light with shadows.");
         NightMist = Config.Bind("Effects", "NightMist", true, "A low mist at night, in which the lights glow.");
-        WetGround = Config.Bind("Effects", "WetGround", true, "The ground turns dark and glossy where the rain falls, and dries slowly after.");
+        WetGround = Config.Bind("Effects", "WetGround", true, "Rain water on the land: the ground darkens where it rains and dries in patches; the water runs downhill and with the wind into puddles that mirror the sky and glint in the sun and lamplight, spills off the islands' edges in little streams, and dries in the sun.");
+        Sunlight = Config.Bind("Effects", "Sunlight", true, "Fuller daylight: a warm low sun at dawn and dusk, deeper shadows lit by the sky, shade in corners and under trees (ambient occlusion), contact shadows for small things, sharper shadows near the camera, the shadows of fair-weather clouds drifting over the land, and broken cloud round storms (a weaker sun, cloud shadows close together, patches of sun between).");
         Storminess = Config.Bind("Effects", "Storminess", 1f, new ConfigDescription("How often bad weather comes: 0 never, 1 normal, 2 often.", new AcceptableValueRange<float>(0f, 2f)));
         TestCommands = Config.Bind("Debug", "TestCommands", false, "Runs the lines written to BepInEx/cache/weather/cmd.txt (weather previews, screenshots, probes). For tuning and testing only.");
         AutoUpdate = Config.Bind("Updates", "AutoUpdate", true, "Looks for a newer version on GitHub when the game starts and puts it in place for the next start.");
@@ -83,8 +84,8 @@ public sealed class Driver : MonoBehaviour
     public Driver(IntPtr pointer) : base(pointer) { }
     public static int Frames;
     public static float Seconds, Worst;
-    public static readonly long[] Spent = new long[6];
-    public static readonly string[] Parts = { "view", "sky", "day", "fog", "storm", "twister" };
+    public static readonly long[] Spent = new long[7];
+    public static readonly string[] Parts = { "view", "sky", "day", "fog", "storm", "twister", "water" };
     static long _mark;
     float _next;
 

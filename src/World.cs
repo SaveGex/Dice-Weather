@@ -242,33 +242,110 @@ internal static class Noise
     static float Lerp(float a, float b, float t) => a + (b - a) * t;
 }
 
-// The wind: its direction wanders, its strength breathes, and gusts sweep across the map downwind. Looks only.
+// The wind: its direction wanders, its strength breathes, and gusts sweep across the map downwind. It is one field over
+// the whole map, worked out on a grid (a few rows each frame, so every point is fresh twenty times a second): the rain,
+// flames, spray and gust streaks read it, and so do Dice Seasons' trees, falling leaves and leaves on the ground, so
+// that on any stretch of the map they all go the same way. Across the map the direction drifts by a few tens of
+// degrees, over fifty units or so; under a storm the wind is stronger and pours outward from it. Looks only.
 internal static class Wind
 {
     static readonly float Seed = (float)new System.Random().NextDouble() * 1000f;
     public static Vector3 Dir = Vector3.right;
-    public static float Strength = 0.3f, Storm;
+    public static float Strength = 0.3f, Storm, Angle;
     // The round's wind direction (radians): the wind wanders around it. Before a round is planned, it wanders freely.
     public static float Base = float.NaN;
+
+    public const int GridN = 64;
+    static float _ox, _oz, _cell = 2f;
+    static int _row, _filled;
 
     public static void Update(float t)
     {
         float a = float.IsNaN(Base)
             ? Seed + (Noise.Perlin(t * 0.004f, Seed) - 0.5f) * 5f + (Noise.Perlin(t * 0.03f, Seed + 7f) - 0.5f) * 0.8f
             : Base + (Noise.Perlin(t * 0.01f, Seed) - 0.5f) * 0.9f + (Noise.Perlin(t * 0.03f, Seed + 7f) - 0.5f) * 0.5f;
+        Angle = a;
         Dir = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a));
-        Strength = 0.12f + 0.55f * Noise.Perlin(t * 0.025f, Seed + 13f) + Storm;
+        Strength = 0.12f + 0.55f * Noise.Perlin(t * 0.025f, Seed + 13f);
+        Fill(t);
     }
 
+    // A third of the grid's rows each frame.
+    static void Fill(float t)
+    {
+        if (_row == 0)
+        {
+            var c = Sky.MapCentre;
+            float r = Sky.MapRadius + 10f;
+            _ox = c.x - r; _oz = c.z - r; _cell = 2f * r / (GridN - 1);
+        }
+        var g = Api.Wind;
+        int rows = Mathf.Max(1, GridN / 3);
+        for (int k = 0; k < rows && _row < GridN; k++, _row++)
+            for (int x = 0; x < GridN; x++)
+            {
+                var w = Compute(new Vector3(_ox + x * _cell, 0f, _oz + _row * _cell), t, out float gust);
+                int i = (_row * GridN + x) * 3;
+                g[i] = w.x; g[i + 1] = w.z; g[i + 2] = gust;
+            }
+        if (_row >= GridN)
+        {
+            _row = 0;
+            _filled++;
+            var s = Api.State;
+            s[11] = _ox; s[12] = _oz; s[13] = _cell; s[14] = _filled > 0 ? GridN : 0f;
+        }
+    }
+
+    // The direction here: the map's wind, turned a little this way or that over long stretches, the turn drifting slowly.
+    static float TurnAt(Vector3 p, float t) => (Noise.Perlin(p.x * 0.02f + Seed + 40f + t * 0.006f, p.z * 0.02f + Seed + 60f - t * 0.004f) - 0.5f) * 1.2f;
+
+    public static Vector3 Compute(Vector3 p, float t, out float gust)
+    {
+        float a = Angle + TurnAt(p, t);
+        var dir = new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a));
+        gust = GustRaw(p, t);
+        float storm = Thunder.DarkAt(p, t);
+        var w = dir * ((Strength + storm) * (1f + gust * 1.6f));
+        // Out from under a storm: the cold air coming down with its rain spreads along the ground, strongest at its edge.
+        foreach (var c in Thunder.Cells)
+        {
+            float k = c.Grown(t) * c.Power * (c.Thunder ? 1f : 0.5f);
+            if (k <= 0.02f) continue;
+            var o = c.Centre(t);
+            float dx = p.x - o.x, dz = p.z - o.z, d = Mathf.Sqrt(dx * dx + dz * dz), u = d / c.Radius;
+            if (u < 0.05f || u > 2.2f) continue;
+            float bump = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((u - 0.2f) / 0.7f)) * (1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((u - 1.1f) / 1.1f)));
+            w += new Vector3(dx / d, 0f, dz / d) * (k * bump * 0.9f * (1f + gust));
+        }
+        return w;
+    }
+
+    // The wind at a point (units a second, before each thing's own scale) and how gusty it is there, from the grid.
+    public static Vector3 Sample(Vector3 p, out float gust)
+    {
+        if (_filled == 0) return Compute(p, Time.time, out gust);
+        float fx = Mathf.Clamp((p.x - _ox) / _cell, 0f, GridN - 1.001f), fz = Mathf.Clamp((p.z - _oz) / _cell, 0f, GridN - 1.001f);
+        int x = (int)fx, z = (int)fz;
+        float u = fx - x, v = fz - z;
+        var g = Api.Wind;
+        int i00 = (z * GridN + x) * 3, i10 = i00 + 3, i01 = i00 + GridN * 3, i11 = i01 + 3;
+        float w00 = (1f - u) * (1f - v), w10 = u * (1f - v), w01 = (1f - u) * v, w11 = u * v;
+        gust = g[i00 + 2] * w00 + g[i10 + 2] * w10 + g[i01 + 2] * w01 + g[i11 + 2] * w11;
+        return new Vector3(g[i00] * w00 + g[i10] * w10 + g[i01] * w01 + g[i11] * w11, 0f,
+            g[i00 + 1] * w00 + g[i10 + 1] * w10 + g[i01 + 1] * w01 + g[i11 + 1] * w11);
+    }
+
+    public static Vector3 At(Vector3 p, float t) => Sample(p, out _);
+    public static float Gust(Vector3 p, float t) { Sample(p, out float g); return g; }
+
     // 0 in calm air, up to about 1.2 inside a gust. Gust fronts travel downwind.
-    public static float Gust(Vector3 p, float t)
+    static float GustRaw(Vector3 p, float t)
     {
         float along = p.x * Dir.x + p.z * Dir.z, across = p.z * Dir.x - p.x * Dir.z;
         float n = Noise.Perlin((along - t * 3.5f) * 0.07f + Seed, across * 0.045f + t * 0.04f);
         return Mathf.Max(0f, n - 0.52f) * 2.6f;
     }
-
-    public static Vector3 At(Vector3 p, float t) => Dir * (Strength * (1f + Gust(p, t) * 1.6f));
 
     // Small eddies, -1..1 on each axis.
     public static Vector3 Eddy(Vector3 p, float t)
@@ -278,4 +355,49 @@ internal static class Wind
         float z = Noise.Perlin(p.y * 0.5f + Seed + 9f, p.x * 0.35f - t * 0.45f) - 0.5f;
         return new Vector3(x, y * 0.6f, z) * 2f;
     }
+}
+
+// Where the buildings stand and how far each reaches from its middle (from its meshes, not its fire and smoke): the
+// twister keeps off them and rain water does not lie under them. Looked for once a second at most.
+internal static class Buildings
+{
+    public static readonly List<(Vector3 At, float R)> All = new();
+    static readonly Dictionary<int, float> Reach = new();
+    static float _next;
+    public static int Version { get; private set; }
+
+    public static void Find(float t, float every = 1f)
+    {
+        if (t < _next) return;
+        _next = t + every;
+        int before = All.Count;
+        float sum = 0f;
+        All.Clear();
+        foreach (var bv in Object.FindObjectsOfType<DiceKingdoms.Game.BuildingVisual>())
+        {
+            if (bv == null || !bv.isActiveAndEnabled) continue;
+            var at = (Vector3)bv.transform.position;
+            int id = bv.GetInstanceID();
+            if (!Reach.TryGetValue(id, out float r))
+            {
+                r = 0.5f;
+                bool any = false;
+                Bounds b = default;
+                foreach (var mr in bv.GetComponentsInChildren<MeshRenderer>())
+                {
+                    if (mr == null) continue;
+                    if (!any) { b = mr.bounds; any = true; } else b.Encapsulate(mr.bounds);
+                }
+                if (any) r = Mathf.Clamp(Mathf.Max(Mathf.Max(b.max.x - at.x, at.x - b.min.x), Mathf.Max(b.max.z - at.z, at.z - b.min.z)), 0.4f, 3f);
+                Reach[id] = r;
+            }
+            All.Add((at, r));
+            sum += at.x * 0.37f + at.z * 0.71f + r;
+        }
+        int sig = All.Count * 7919 + (int)(sum * 10f);
+        if (sig != _sig) { _sig = sig; Version++; }
+    }
+    static int _sig;
+
+    public static void Refresh() => _next = 0f;
 }

@@ -399,37 +399,9 @@ internal static class Twister
 
     // ---- keeping off buildings ----
 
-    static readonly List<(Vector3 At, float R)> Houses = new();
-    static readonly Dictionary<int, float> HouseRadius = new();
-    static float _nextHouses;
-
-    static void FindHouses(float t)
-    {
-        if (t < _nextHouses) return;
-        _nextHouses = t + 1f;
-        Houses.Clear();
-        foreach (var bv in Object.FindObjectsOfType<DiceKingdoms.Game.BuildingVisual>())
-        {
-            if (bv == null || !bv.isActiveAndEnabled) continue;
-            var at = (Vector3)bv.transform.position;
-            int id = bv.GetInstanceID();
-            if (!HouseRadius.TryGetValue(id, out float r))
-            {
-                // How far it reaches from its middle, from its meshes (not its fire and smoke).
-                r = 0.5f;
-                bool any = false;
-                Bounds b = default;
-                foreach (var mr in bv.GetComponentsInChildren<MeshRenderer>())
-                {
-                    if (mr == null) continue;
-                    if (!any) { b = mr.bounds; any = true; } else b.Encapsulate(mr.bounds);
-                }
-                if (any) r = Mathf.Clamp(Mathf.Max(Mathf.Max(b.max.x - at.x, at.x - b.min.x), Mathf.Max(b.max.z - at.z, at.z - b.min.z)), 0.4f, 3f);
-                HouseRadius[id] = r;
-            }
-            Houses.Add((at, r));
-        }
-    }
+    static List<(Vector3 At, float R)> Houses => Buildings.All;
+    static void FindHouses(float t) => Buildings.Find(t);
+    static float _nextHouses { set { if (value <= 0f) Buildings.Refresh(); } }
 
     // How far its foot, dust and all, keeps from a building's edge.
     static float Clearance => 0.9f + 0.4f * Width;
@@ -480,7 +452,7 @@ internal static class Twister
         s[1] = Base.x; s[2] = Base.y; s[3] = Base.z;
         s[4] = 2.2f * Width;
         s[5] = Life01;
-        var gust = Wind.At(View.Focus, Time.time) * (1f + 2.5f * Sky.StormLevel);
+        var gust = Wind.At(View.Focus, Time.time);
         s[6] = gust.x; s[7] = gust.z;
         s[8] = Sky.StormLevel;
         s[9] = Sky.RainLevel;
@@ -508,8 +480,11 @@ internal static class Twister
 // For other mods (Dice Seasons): the weather near the view, read through reflection once and then straight from this
 // array. 0 a twister is on (1/0); 1-3 where it touches down; 4 its radius; 5 its strength (0..1); 6-7 the wind at the
 // view (units a second, x and z), storms included; 8 how stormy it is at the view (0..1); 9 how hard it rains there;
-// 10 counts frames.
+// 10 counts frames; 11-14 where the wind grid lies (see Wind).
 public static class Api
 {
     public static readonly float[] State = new float[16];
+    // The wind over the whole map: a grid of State[14] x State[14] points from (State[11], State[12]), State[13] apart,
+    // each the wind's x and z (units a second) and how gusty it is there (0 calm .. about 1.2).
+    public static readonly float[] Wind = new float[Weather.Wind.GridN * Weather.Wind.GridN * 3];
 }

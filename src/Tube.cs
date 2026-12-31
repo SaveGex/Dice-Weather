@@ -37,7 +37,8 @@ internal sealed class Tube
         }
     }
 
-    static Material Mat()
+    // The see-through material: colour and cover come from the vertices (see Build).
+    internal static Material Mat()
     {
         if (_mat != null) return _mat;
         if (!Available) return null;
@@ -138,12 +139,12 @@ internal sealed class Tube
         Go = null; _mesh = null;
     }
 
-    static unsafe void Copy(UV3[] from, Il2CppStructArray<UV3> to)
+    internal static unsafe void Copy(UV3[] from, Il2CppStructArray<UV3> to)
     {
         fixed (UV3* src = from) Buffer.MemoryCopy(src, (void*)(to.Pointer + 4 * IntPtr.Size), from.Length * 12L, from.Length * 12L);
     }
 
-    static unsafe void Copy(Color[] from, Il2CppStructArray<Color> to)
+    internal static unsafe void Copy(Color[] from, Il2CppStructArray<Color> to)
     {
         fixed (Color* src = from) Buffer.MemoryCopy(src, (void*)(to.Pointer + 4 * IntPtr.Size), from.Length * 16L, from.Length * 16L);
     }
@@ -179,6 +180,9 @@ internal sealed class Tube
             }
             _level = Mathf.Lerp(1f, 0.35f, Day.NightLevel) * (1f - 0.3f * Sky.StormLevel);
         }
+
+        public static Vector3 ToSun => _toSun;
+        public static Color SunColour => _sunColour;
 
         public static Color Shade(Vector3 n)
         {

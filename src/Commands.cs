@@ -168,6 +168,13 @@ internal static class Commands
                         break;
                     case "twister": Twister.Test(View.Focus, a.Length > 0 && a[0] == "sea", a.Length > 0 && a[a.Length - 1] == "still"); break;
                     case "tw": Plugin.L.LogInfo(Twister.Describe()); break;
+                    case "wind":
+                    {
+                        // wind: the wind at the view, as the rain falls in it (to compare with Dice Seasons' "wind").
+                        var wv = Wind.Sample(View.Focus, out float wg);
+                        Plugin.L.LogInfo($"Wind at the view {View.Focus}: ({wv.x:0.00}, {wv.z:0.00}) gust {wg:0.00}, storm sway {Sway.Describe()}");
+                        break;
+                    }
                     case "twpin": if (a.Length > 0 && a[0] == "house") Twister.PinToHouse(View.Focus); else Twister.PinTo(View.Focus); break;
                     case "cell":
                         // cell [thunder|shower] [life seconds] [strikes] [age]: a storm over the view from its first moment.
@@ -210,16 +217,27 @@ internal static class Commands
                     case "fires": Plugin.L.LogInfo(Fires.Describe()); break;
                     case "firelm": if (a.Length > 0) Fires.Lumens = float.Parse(a[0], Inv); break;
                     case "tint": Plugin.L.LogInfo(Night.TestTint(a.Length > 0 ? a[0] : "sick")); break;
-                    case "pset": Wet.Set(a[0], float.Parse(a[1], Inv)); break;
-                    case "pcol": Wet.Set(a[0], new Color(float.Parse(a[1], Inv), float.Parse(a[2], Inv), float.Parse(a[3], Inv), a.Length > 4 ? float.Parse(a[4], Inv) : 1f)); break;
-                    case "wetsea": Wet.Sea = a.Length == 0 || a[0] != "0"; Wet.Clear(); break;
-                    case "soak": Wet.Soak(a.Length > 0 ? float.Parse(a[0], Inv) : 1f); break;
+                    case "sun":
+                        // sun [BOOST SKYLIGHT AO FAIR FAIRDEPTH]: tune the daylight (test); -1 leaves a value.
+                        if (a.Length > 0 && a[0] != "-1") Sun.Boost = float.Parse(a[0], Inv);
+                        if (a.Length > 1 && a[1] != "-1") Sun.SkyLight = float.Parse(a[1], Inv);
+                        if (a.Length > 2 && a[2] != "-1") Sun.Occlusion = float.Parse(a[2], Inv);
+                        if (a.Length > 3) Sun.TestFair = float.Parse(a[3], Inv);
+                        if (a.Length > 4) Overcast.FairThreshold = float.Parse(a[4], Inv);
+                        if (a.Length > 5) Sun.Glow = float.Parse(a[5], Inv);
+                        if (a.Length > 6) Sun.FitShadows = a[6] != "0";
+                        if (a.Length > 7) Sun.CloudCover = float.Parse(a[7], Inv);
+                        if (a.Length > 8) Sun.TestFringe = float.Parse(a[8], Inv);
+                        if (a.Length > 9) { Sun.ShadowRes = int.Parse(a[9], Inv); Sun.Restore(); }
+                        Plugin.L.LogInfo(Sun.Describe());
+                        break;
+                    case "soak": Wet.Soak(a.Length > 0 ? float.Parse(a[0], Inv) : 0.02f); break;
                     case "wet":
-                        // wet GLOSS R G B: tune the puddles (test).
-                        if (a.Length > 0) Wet.Gloss = float.Parse(a[0], Inv);
-                        if (a.Length > 3) Wet.Tint = new Color(float.Parse(a[1], Inv), float.Parse(a[2], Inv), float.Parse(a[3], Inv), 1f);
-                        Wet.Restyle();
-                        Plugin.L.LogInfo($"Wet ground {Wet.Amount:0.000}, {Wet.Shown} puddles shown.");
+                        // wet [GLOSS]: tune the puddles' gloss and say how much water lies about (test).
+                        if (a.Length > 0) { Wet.Gloss = float.Parse(a[0], Inv); Wet.Restyle(); }
+                        if (a.Length > 1) Wet.SkyCover = float.Parse(a[1], Inv);
+                        if (a.Length > 2) Wet.FilmCover = float.Parse(a[2], Inv);
+                        Plugin.L.LogInfo(Wet.Describe());
                         break;
                     case "sway":
                         // sway HEIGHTCUT POWERCUT: how much a storm lowers the trees' wind height and bend power (test).
@@ -316,7 +334,29 @@ internal static class Commands
         {
             var asset = HDRenderPipeline.currentAsset;
             var s = asset.currentPlatformRenderPipelineSettings;
-            sb.AppendLine($"HDRP: volumetrics {s.supportVolumetrics}, volumetric clouds {s.supportVolumetricClouds}, ssao {s.supportSSAO}");
+            sb.AppendLine($"HDRP: volumetrics {s.supportVolumetrics}, volumetric clouds {s.supportVolumetricClouds}, ssao {s.supportSSAO}, ssr {s.supportSSR}, ssgi {s.supportSSGI}, screen space shadows {s.hdShadowInitParams.supportScreenSpaceShadows}, filtering {s.hdShadowInitParams.shadowFilteringQuality}, directional atlas {s.hdShadowInitParams.directionalShadowsDepthBits} bits, cookie atlas {s.lightLoopSettings.cookieAtlasSize}, light layers {s.supportLightLayers}, decals {s.supportDecals}");
+            var d = HDRenderPipelineGlobalSettings.instance.GetDefaultFrameSettings(FrameSettingsRenderType.Camera);
+            sb.AppendLine($"  frame (default): contact shadows {d.IsEnabled(FrameSettingsField.ContactShadows)} ssao {d.IsEnabled(FrameSettingsField.SSAO)} ssr {d.IsEnabled(FrameSettingsField.SSR)} shadows {d.IsEnabled(FrameSettingsField.ShadowMaps)} screen space shadows {d.IsEnabled(FrameSettingsField.ScreenSpaceShadows)} micro shadows? bloom {d.IsEnabled(FrameSettingsField.Bloom)} sss {d.IsEnabled(FrameSettingsField.SubsurfaceScattering)}");
+            foreach (var l in Object.FindObjectsOfType<Light>())
+            {
+                if (l.type != LightType.Directional) continue;
+                var hd = l.GetComponent<HDAdditionalLightData>();
+                if (hd == null) continue;
+                sb.AppendLine($"  sun '{l.name}': angular {hd.angularDiameter} contact {hd.useContactShadow.@override}/{hd.useContactShadow.useOverride} res {hd.shadowResolution.@override}/{hd.shadowResolution.level}/{hd.shadowResolution.useOverride} dimmer {hd.shadowDimmer} tint {hd.shadowTint} cookie {(hd.surfaceTexture != null || l.cookie != null)} pos {l.transform.position} rot {l.transform.eulerAngles}");
+            }
+            var stack = VolumeManager.instance.stack;
+            var ao = stack.GetComponent<AmbientOcclusion>();
+            if (ao != null) sb.AppendLine($"  AO: intensity {ao.intensity.value} direct {ao.directLightingStrength.value} radius {ao.radius.value} quality {ao.quality.value} full {ao.fullResolution} temporal {ao.temporalAccumulation.value}");
+            var sh = stack.GetComponent<HDShadowSettings>();
+            if (sh != null) sb.AppendLine($"  shadows: max distance {sh.maxShadowDistance.value} cascades {sh.cascadeShadowSplitCount.value} split {sh.cascadeShadowSplit0.value}/{sh.cascadeShadowSplit1.value}/{sh.cascadeShadowSplit2.value} border {sh.cascadeShadowBorder0.value}");
+            var cs = stack.GetComponent<ContactShadows>();
+            if (cs != null) sb.AppendLine($"  contact shadows: enable {cs.enable.value} length {cs.length.value} distance {cs.distanceScaleFactor.value} max {cs.maxDistance.value} opacity {cs.opacity.value}");
+            var ms = stack.GetComponent<MicroShadowing>();
+            if (ms != null) sb.AppendLine($"  micro shadows: enable {ms.enable.value} opacity {ms.opacity.value}");
+            var gs = stack.GetComponent<GradientSky>();
+            if (gs != null) sb.AppendLine($"  sky: top {gs.top.value} middle {gs.middle.value} bottom {gs.bottom.value} diffusion {gs.gradientDiffusion.value} exposure {gs.exposure.value} multiplier {gs.multiplier.value} update {gs.updateMode.value}");
+            var ve = stack.GetComponent<VisualEnvironment>();
+            if (ve != null) sb.AppendLine($"  visual environment: sky {ve.skyType.value} ambient {ve.skyAmbientMode.value}");
         }
         catch (Exception e) { sb.AppendLine("HDRP settings: " + e.Message); }
         Directory.CreateDirectory(Dir);

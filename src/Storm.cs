@@ -7,13 +7,18 @@ using Object = UnityEngine.Object;
 
 namespace Weather;
 
-// Rain, lightning and gusts under the storms. Rain is clear streaks of water that splash on the ground and ring the sea;
+// Rain, lightning and gusts under the storms. Rain is clear streaks of water blown by the wind (see Rain);
 // lightning is a jagged glowing bolt from the cloud base with branches and a flash of light, and when it hits a tree or
 // a building that thing crackles with sparks and glows for a moment (nothing is harmed). Strikes come at the same
 // moments and places for every player (each storm plans its own, see Thunder).
 internal static class Storm
 {
     public static float Raining { get; private set; }
+    // Where drops are being made (the water of the ground there comes from the drops that land), and how much water
+    // each drop brings, so that on average it is the same as the rain's own rate.
+    public static Vector3 DropCentre { get; private set; }
+    public static float DropHalf { get; private set; }
+    public static float DropShare { get; private set; }
     static float _carry, _streakCarry;
     static readonly System.Random R = new();
     static float Rnd => (float)R.NextDouble();
@@ -44,6 +49,7 @@ internal static class Storm
     public static void Frame(float dt, float t)
     {
         Raining = Plugin.Rain.Value ? Sky.RainLevel : 0f;
+        DropHalf = 0f;
         if (Raining > 0.01f) Rain(dt);
         Gusts(dt);
         Bolt(t);
@@ -62,23 +68,28 @@ internal static class Storm
         var cam = View.Cam;
         float camY = cam != null ? ((Vector3)cam.transform.position).y : 40f;
         float top = Mathf.Clamp(camY - 3f, 10f, Thunder.CloudBase - 2f);
-        float rate = Thunder.RainNear(focus, half, t) * 3200f * (half * half) / (30f * 30f) * Mathf.Lerp(1f, 2.2f, (top - 10f) / (Thunder.CloudBase - 12f));
+        float near = Thunder.RainNear(focus, half, t), boost = Mathf.Lerp(1f, 2.2f, (top - 10f) / (Thunder.CloudBase - 12f));
+        float rate = near * 5000f * (half * half) / (30f * 30f) * boost;
+        // Candidates per unit of ground a second; each is kept as often as it rains there.
+        float density = rate / (4f * half * half);
+        DropCentre = focus; DropHalf = half;
+        DropShare = density > 1e-4f ? Wet.RainRate / density : 0f;
         _carry += rate * dt;
         int n = (int)_carry;
         _carry -= n;
-        n = Math.Min(n, Math.Max(0, Bits.FreeWet - 200));
-        var wind = Wind.Dir * (Wind.Strength * 3f + Sky.StormLevel * 2.5f);
+        n = Math.Min(n, Math.Max(0, Weather.Rain.FreeCount - 300));
         for (int i = 0; i < n; i++)
         {
             var at = focus + new Vector3((Rnd * 2f - 1f) * half, 0f, (Rnd * 2f - 1f) * half);
             // Only under a storm, thinning out toward its edge.
             if (Rnd > Thunder.RainAt(at, t)) continue;
             // Born anywhere up the column (the upper ones die later, at the ground, the same as the rest).
+            // Born upwind of where it is to land, as far as the wind will carry it on the way down.
             float fall = 8.5f + Rnd * 2f, h = Rnd < 0.45f ? 6f + Rnd * 4f : 6f + Rnd * (top - 6f);
-            var vel = new Vector3(wind.x, -fall, wind.z) + new Vector3(Rnd - 0.5f, 0f, Rnd - 0.5f) * 0.3f;
-            var land = at + new Vector3(vel.x, 0f, vel.z) * (h / fall);
-            Ground.Height(land, out float gy, out _);
-            Bits.Drop(new Vector3(at.x, gy + h, at.z), vel, gy, h / fall + 0.4f);
+            var w = Wind.At(at, t) * 3f;
+            Ground.Height(at, out float gy, out _);
+            var from = at - new Vector3(w.x, 0f, w.z) * (h / fall);
+            Weather.Rain.Drop(new Vector3(from.x, gy + h, from.z), fall, gy);
         }
     }
 
@@ -98,8 +109,9 @@ internal static class Storm
         {
             var at = focus + new Vector3((Rnd * 2f - 1f) * half, 0f, (Rnd * 2f - 1f) * half);
             Ground.Height(at, out float gy, out _);
-            var vel = Wind.Dir * (14f + Rnd * 8f) + Vector3.up * (Rnd - 0.5f) * 0.6f;
-            Bits.Drop(new Vector3(at.x, gy + 0.4f + Rnd * 1.2f, at.z), vel, -100f);
+            var w = Wind.At(at, Time.time);
+            var vel = (w.sqrMagnitude > 1e-4f ? w.normalized : Wind.Dir) * (14f + Rnd * 8f) + Vector3.up * (Rnd - 0.5f) * 0.6f;
+            Weather.Rain.Streak(new Vector3(at.x, gy + 0.4f + Rnd * 1.2f, at.z), vel, 0.9f + Rnd * 0.6f);
         }
     }
 

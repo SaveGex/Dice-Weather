@@ -28,62 +28,16 @@ internal static class Haze
     static Texture3D _mask;
     static int _bankRound = -1;
     // The game draws no volumetric fog; while the fog is on, the camera is allowed to.
-    static HDAdditionalCameraData _camData;
-    static bool _camWasCustom, _camChanged;
+    static bool _camChanged;
     public static float TestMfp = -1f, TestHeight = -1f, TestBank = -1f;
     public static bool VolumetricsOn => _camChanged;
 
     static void Volumetrics(bool on)
     {
         if (on == _camChanged) return;
-        if (on)
-        {
-            var cam = View.Cam;
-            if (cam == null) return;
-            var hd = cam.GetComponent<HDAdditionalCameraData>();
-            if (hd == null) return;
-            _camData = hd;
-            _camWasCustom = hd.customRenderingSettings;
-            Set(hd, true, true);
-            _camChanged = true;
-            Plugin.L.LogInfo("Volumetric fog on for the camera.");
-        }
-        else
-        {
-            if (_camData != null) Set(_camData, false, _camWasCustom);
-            _camChanged = false;
-            _camData = null;
-        }
-    }
-
-    static uint _frameOffset;
-
-    // The camera's own frame settings begin with their bits (two 64-bit words, one bit per feature). Through the
-    // interop a changed copy does not reach the camera, so the bit is set in the camera's memory itself.
-    static unsafe void Set(HDAdditionalCameraData hd, bool volumetrics, bool custom)
-    {
-        var mask = hd.renderingPathCustomFrameSettingsOverrideMask;
-        var bits = mask.mask;
-        bits[(uint)FrameSettingsField.Volumetrics] = volumetrics;
-        mask.mask = bits;
-        hd.renderingPathCustomFrameSettingsOverrideMask = mask;
-        if (_frameOffset == 0)
-        {
-            var field = IL2CPP.GetIl2CppField(Il2CppClassPointerStore<HDAdditionalCameraData>.NativeClassPtr, "m_RenderingPathCustomFrameSettings");
-            uint inCamera = IL2CPP.il2cpp_field_get_offset(field);
-            var bitsField = IL2CPP.GetIl2CppField(Il2CppClassPointerStore<FrameSettings>.NativeClassPtr, "bitDatas");
-            uint inFrame = IL2CPP.il2cpp_field_get_offset(bitsField);
-            // A struct's field offsets count the header a boxed copy would have.
-            _frameOffset = inCamera + inFrame - (uint)(2 * IntPtr.Size);
-            Plugin.L.LogInfo($"Frame settings at {inCamera} in the camera data, bits at {inFrame} in them; volumetrics is bit {(int)FrameSettingsField.Volumetrics}.");
-        }
-        hd.customRenderingSettings = custom;
-        int bit = (int)FrameSettingsField.Volumetrics;
-        ulong* words = (ulong*)(hd.Pointer + (int)_frameOffset);
-        ulong before = words[0], flag = 1UL << (bit & 63);
-        if (volumetrics) words[bit >> 6] |= flag; else words[bit >> 6] &= ~flag;
-        var fsNow = hd.renderingPathCustomFrameSettings;
-        Plugin.L.LogInfo($"Camera volumetrics: wanted {volumetrics}, word {before:X16} -> {words[0]:X16}, property says {fsNow.IsEnabled(FrameSettingsField.Volumetrics)} fog {fsNow.IsEnabled(FrameSettingsField.AtmosphericScattering)}, custom {hd.customRenderingSettings}.");
+        if (!CameraBits.Want(FrameSettingsField.Volumetrics, on)) return;
+        _camChanged = on;
+        Plugin.L.LogInfo($"Volumetric fog {(on ? "on" : "off")} for the camera.");
     }
 
     static void Make()
@@ -303,5 +257,61 @@ internal static class Haze
         foreach (var b in Banks) if (b.Fog != null) Object.Destroy(b.Fog.gameObject);
         Banks.Clear();
         _bankRound = -1;
+    }
+}
+
+// Features of the game's camera that the game leaves off and the mod turns on while it needs them (volumetric fog,
+// contact shadows): the camera then uses its own frame settings, the game's defaults but for these.
+internal static class CameraBits
+{
+    static readonly FrameSettingsField[] Fields = { FrameSettingsField.Volumetrics, FrameSettingsField.ContactShadows };
+    static readonly HashSet<FrameSettingsField> Wanted = new();
+    static HDAdditionalCameraData _hd;
+    static bool _wasCustom;
+    static uint _frameOffset;
+
+    // False if there is no camera to change yet (asked again later).
+    public static bool Want(FrameSettingsField field, bool on)
+    {
+        var cam = View.Cam;
+        var hd = cam != null ? cam.GetComponent<HDAdditionalCameraData>() : null;
+        if (hd == null) return false;
+        if (_hd == null || _hd.Pointer != hd.Pointer) { _hd = hd; _wasCustom = hd.customRenderingSettings; }
+        if (on) Wanted.Add(field); else Wanted.Remove(field);
+        Apply();
+        return true;
+    }
+
+    public static bool Has(FrameSettingsField field) => Wanted.Contains(field);
+
+    // The camera's own frame settings begin with their bits (two 64-bit words, one bit per feature). Through the
+    // interop a changed copy does not reach the camera, so the bits are set in the camera's memory itself.
+    static unsafe void Apply()
+    {
+        var hd = _hd;
+        var mask = hd.renderingPathCustomFrameSettingsOverrideMask;
+        var bits = mask.mask;
+        foreach (var f in Fields) bits[(uint)f] = Wanted.Contains(f);
+        mask.mask = bits;
+        hd.renderingPathCustomFrameSettingsOverrideMask = mask;
+        if (_frameOffset == 0)
+        {
+            var field = IL2CPP.GetIl2CppField(Il2CppClassPointerStore<HDAdditionalCameraData>.NativeClassPtr, "m_RenderingPathCustomFrameSettings");
+            uint inCamera = IL2CPP.il2cpp_field_get_offset(field);
+            var bitsField = IL2CPP.GetIl2CppField(Il2CppClassPointerStore<FrameSettings>.NativeClassPtr, "bitDatas");
+            uint inFrame = IL2CPP.il2cpp_field_get_offset(bitsField);
+            // A struct's field offsets count the header a boxed copy would have.
+            _frameOffset = inCamera + inFrame - (uint)(2 * IntPtr.Size);
+        }
+        hd.customRenderingSettings = Wanted.Count > 0 || _wasCustom;
+        ulong* words = (ulong*)(hd.Pointer + (int)_frameOffset);
+        foreach (var f in Fields)
+        {
+            int bit = (int)f;
+            ulong flag = 1UL << (bit & 63);
+            if (Wanted.Contains(f)) words[bit >> 6] |= flag; else words[bit >> 6] &= ~flag;
+        }
+        var now = hd.renderingPathCustomFrameSettings;
+        Plugin.L.LogInfo($"Camera frame settings: volumetrics {now.IsEnabled(FrameSettingsField.Volumetrics)}, contact shadows {now.IsEnabled(FrameSettingsField.ContactShadows)}, custom {hd.customRenderingSettings}.");
     }
 }
