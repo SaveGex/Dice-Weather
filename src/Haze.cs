@@ -19,7 +19,10 @@ internal static class Haze
     static Volume _volume;
     static Fog _fog;
     static LiftGammaGain _gain;
-    static float _gloom;
+    static float _gloom, _flash;
+    static bool _high;
+    // A strike this strong (0..1) somewhere near the view.
+    public static void Flash(float level) { if (Plugin.Clouds.Value) _flash = Mathf.Max(_flash, Mathf.Clamp01(level)); }
     public static float Gloom => _gloom;
     static readonly List<(LocalVolumetricFog Fog, Vector3 Start, float Size)> Banks = new();
     static Texture3D _mask;
@@ -215,7 +218,10 @@ internal static class Haze
         // Volumetric fog (a couple of milliseconds) only when something needs it: fog banks, the curtains of rain under
         // storms, a twister's murk, the night mist that the lights glow in.
         bool vol = banks || Thunder.NeedVolumetrics || Night.WantsMist;
-        if (Amount <= 0.001f && _gloom <= 0.001f && TestMfp < 0f && !vol && !Day.Toning)
+        // A lightning flash nearby lights up the whole picture for a moment, flickering, even when the bolt itself is
+        // off the screen.
+        _flash = Mathf.Max(0f, _flash - Time.deltaTime * 3.2f);
+        if (Amount <= 0.001f && _gloom <= 0.001f && TestMfp < 0f && !vol && !Day.Toning && _flash <= 0f)
         {
             if (_volume != null) _volume.weight = 0f;
             HideBanks();
@@ -232,9 +238,15 @@ internal static class Haze
         var cam = View.Cam;
         float reach = cam != null ? ((Vector3)cam.transform.position - View.Focus).magnitude : 80f;
         _fog.depthExtent.value = Mathf.Clamp(reach * 1.6f, 64f, 600f);
+        // HDRP works volumetric fog out in slices at growing distances from the camera: a thin layer of it seen from high
+        // above shows each slice as a ring round the camera, whatever their number. So from high up (where no lamp's
+        // glow in the mist could be seen anyway) only the plain fog is drawn, which has no slices.
+        _high = _high ? camY > 42f : camY > 52f;
         var tone = Day.Tone();
-        _gain.gain.value = new Vector4(tone.x * (1f - _gloom * 0.1f), tone.y * (1f - _gloom * 0.05f), tone.z * (1f + _gloom * 0.03f), tone.w - _gloom * (1f + tone.w));
-        Volumetrics(vol);
+        float flash = _flash > 0f ? _flash * (0.6f + 0.4f * Mathf.Sin(Time.time * 47f)) * (_flash > 0.75f || _flash < 0.45f ? 1f : 0.35f) : 0f;
+        _gain.gain.value = new Vector4(tone.x * (1f - _gloom * 0.1f), tone.y * (1f - _gloom * 0.05f), tone.z * (1f + _gloom * 0.03f) + flash * 0.06f,
+            tone.w - _gloom * (1f + tone.w) + flash * 0.55f);
+        Volumetrics(vol && !_high);
         if (!banks) { HideBanks(); return; }
         if (_bankRound != Sky.Round || Banks.Count == 0) PlaceBanks();
         var drift = Sky.Drift * (0.35f * (t - Sky.RoundStart));

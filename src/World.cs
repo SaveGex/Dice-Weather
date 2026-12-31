@@ -22,6 +22,8 @@ internal static class View
         if (Cam == null) { _planes = false; return; }
         var t = Cam.transform;
         Vector3 f = t.forward, p = t.position;
+        // A camera caught between two places for a frame can give NaN: keep the last good view then.
+        if (float.IsNaN(p.x + p.y + p.z + f.x + f.y + f.z)) return;
         Focus = f.y < -0.05f ? p + f * (p.y / -f.y) : p + f * 80f;
         Focus.y = 0;
         Height = Mathf.Clamp(p.y, 5f, 400f);

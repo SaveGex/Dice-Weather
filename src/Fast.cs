@@ -139,7 +139,14 @@ internal static class Mathf
     public static float SmoothStep(float from, float to, float t) { t = Clamp01(t); t = -2f * t * t * t + 3f * t * t; return to * t + from * (1f - t); }
     public static int FloorToInt(float v) => (int)MathF.Floor(v);
     public static float Floor(float v) => MathF.Floor(v);
-    public static float MoveTowards(float from, float to, float step) => MathF.Abs(to - from) <= step ? to : from + MathF.Sign(to - from) * step;
+    // A NaN on either side settles on the other (MathF.Sign throws on NaN, and a NaN once in a smoothed value would stay).
+    public static float MoveTowards(float from, float to, float step)
+    {
+        if (float.IsNaN(to)) return float.IsNaN(from) ? 0f : from;
+        if (float.IsNaN(from)) return to;
+        float d = to - from;
+        return MathF.Abs(d) <= step ? to : from + (d > 0f ? step : -step);
+    }
     public static int CeilToInt(float v) => (int)MathF.Ceiling(v);
     public static int RoundToInt(float v) => (int)MathF.Round(v);
     public static float PerlinNoise(float x, float y) => Noise.Perlin(x, y);

@@ -165,10 +165,10 @@ internal static class Bits
         return i;
     }
 
-    public static void Drop(Vector3 pos, Vector3 vel, float groundY)
+    public static void Drop(Vector3 pos, Vector3 vel, float groundY, float life = 3f)
     {
         if (!Ready()) return;
-        int i = Take(_wet, BitKind.Drop, pos, vel, Cells.White, 0.026f + Rnd * 0.012f, 3f);
+        int i = Take(_wet, BitKind.Drop, pos, vel, Cells.White, 0.026f + Rnd * 0.012f, life);
         if (i >= 0) _wet.Ps[i].GroundY = groundY;
     }
 

@@ -203,6 +203,32 @@ internal static class Commands
                     }
                     case "storms": Thunder.Clear(); break;
                     case "lamps": if (a.Length > 0) Night.Lumens = float.Parse(a[0], Inv); break;
+                    case "night": Plugin.L.LogInfo(Night.Describe()); break;
+                    case "pset": Wet.Set(a[0], float.Parse(a[1], Inv)); break;
+                    case "pcol": Wet.Set(a[0], new Color(float.Parse(a[1], Inv), float.Parse(a[2], Inv), float.Parse(a[3], Inv), a.Length > 4 ? float.Parse(a[4], Inv) : 1f)); break;
+                    case "wetsea": Wet.Sea = a.Length == 0 || a[0] != "0"; Wet.Clear(); break;
+                    case "soak": Wet.Soak(a.Length > 0 ? float.Parse(a[0], Inv) : 1f); break;
+                    case "wet":
+                        // wet GLOSS R G B: tune the puddles (test).
+                        if (a.Length > 0) Wet.Gloss = float.Parse(a[0], Inv);
+                        if (a.Length > 3) Wet.Tint = new Color(float.Parse(a[1], Inv), float.Parse(a[2], Inv), float.Parse(a[3], Inv), 1f);
+                        Wet.Restyle();
+                        Plugin.L.LogInfo($"Wet ground {Wet.Amount:0.000}, {Wet.Shown} puddles shown.");
+                        break;
+                    case "sway":
+                        // sway HEIGHTCUT POWERCUT: how much a storm lowers the trees' wind height and bend power (test).
+                        if (a.Length > 0) Sway.HeightCut = float.Parse(a[0], Inv);
+                        if (a.Length > 1) Sway.PowerCut = float.Parse(a[1], Inv);
+                        break;
+                    case "decal":
+                    {
+                        // decal: is HDRP's decal shader in the game at all?
+                        var sh = Shader.Find("HDRP/Decal");
+                        int n = 0;
+                        foreach (var x in Resources.FindObjectsOfTypeAll<Shader>()) if (x.name.Contains("Decal")) { n++; Plugin.L.LogInfo($"Shader '{x.name}'"); }
+                        Plugin.L.LogInfo($"HDRP/Decal {(sh != null ? "found" : "missing")}, {n} decal shaders loaded.");
+                        break;
+                    }
                     case "look":
                     {
                         var at = new Vector3(float.Parse(a[0], Inv), 0f, float.Parse(a[1], Inv));

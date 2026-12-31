@@ -58,7 +58,11 @@ internal static class Storm
         var focus = View.Focus;
         float t = Time.time;
         float half = Mathf.Clamp(View.Height * 0.6f, 8f, 30f);
-        float rate = Thunder.RainNear(focus, half, t) * 3200f * (half * half) / (30f * 30f);
+        // The drops fill the air from the ground up to the cloud base, or to just below the camera when it is lower.
+        var cam = View.Cam;
+        float camY = cam != null ? ((Vector3)cam.transform.position).y : 40f;
+        float top = Mathf.Clamp(camY - 3f, 10f, Thunder.CloudBase - 2f);
+        float rate = Thunder.RainNear(focus, half, t) * 3200f * (half * half) / (30f * 30f) * Mathf.Lerp(1f, 2.2f, (top - 10f) / (Thunder.CloudBase - 12f));
         _carry += rate * dt;
         int n = (int)_carry;
         _carry -= n;
@@ -69,11 +73,12 @@ internal static class Storm
             var at = focus + new Vector3((Rnd * 2f - 1f) * half, 0f, (Rnd * 2f - 1f) * half);
             // Only under a storm, thinning out toward its edge.
             if (Rnd > Thunder.RainAt(at, t)) continue;
-            float fall = 8.5f + Rnd * 2f, h = 6f + Rnd * 4f;
+            // Born anywhere up the column (the upper ones die later, at the ground, the same as the rest).
+            float fall = 8.5f + Rnd * 2f, h = Rnd < 0.45f ? 6f + Rnd * 4f : 6f + Rnd * (top - 6f);
             var vel = new Vector3(wind.x, -fall, wind.z) + new Vector3(Rnd - 0.5f, 0f, Rnd - 0.5f) * 0.3f;
             var land = at + new Vector3(vel.x, 0f, vel.z) * (h / fall);
             Ground.Height(land, out float gy, out _);
-            Bits.Drop(new Vector3(at.x, gy + h, at.z), vel, gy);
+            Bits.Drop(new Vector3(at.x, gy + h, at.z), vel, gy, h / fall + 0.4f);
         }
     }
 
@@ -107,6 +112,10 @@ internal static class Storm
     static void Strike(Vector3 at, float pick)
     {
         Strikes++;
+        // The flash is seen from well beyond the screen, fading with distance.
+        var fromView = at - View.Focus; fromView.y = 0f;
+        float near = Mathf.Max(8f, View.Height * 0.8f);
+        Haze.Flash(Mathf.Clamp01(1.4f - fromView.magnitude / (near * 2.2f)) * (0.55f + 0.45f * Sky.StormLevel));
         Transform best = null;
         float bestD = 4f * 4f;
         foreach (var g in Ground.All)

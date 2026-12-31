@@ -16,7 +16,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string Id = "dicekingdoms.weather", Number = "0.1.0";
     internal static ManualLogSource L;
-    internal static ConfigEntry<bool> TestCommands, AutoUpdate, DayNight, Fog, Clouds, Rain, Lightning, Gusts, Twisters, StormSea, NightLights, NightMist;
+    internal static ConfigEntry<bool> TestCommands, AutoUpdate, DayNight, Fog, Clouds, Rain, Lightning, Gusts, Twisters, StormSea, NightLights, NightMist, WetGround;
     internal static ConfigEntry<float> FogMax, Storminess, HarvestHour, DisastersHour, BuildHour, CombatHour;
     // Plan B: one key turns every effect off at once, in the middle of a match.
     internal static bool AllOff;
@@ -42,6 +42,7 @@ public sealed class Plugin : BasePlugin
         Twisters = Config.Bind("Effects", "Twisters", true, "Now and then a strong storm drops a tornado onto the land, or a waterspout onto the sea.");
         NightLights = Config.Bind("Effects", "NightLights", true, "At night the windows glow brighter and the houses nearest the view cast warm light around them.");
         NightMist = Config.Bind("Effects", "NightMist", true, "A low mist at night, in which the lights glow.");
+        WetGround = Config.Bind("Effects", "WetGround", true, "The ground turns dark and glossy where the rain falls, and dries slowly after.");
         Storminess = Config.Bind("Effects", "Storminess", 1f, new ConfigDescription("How often bad weather comes: 0 never, 1 normal, 2 often.", new AcceptableValueRange<float>(0f, 2f)));
         TestCommands = Config.Bind("Debug", "TestCommands", false, "Runs the lines written to BepInEx/cache/weather/cmd.txt (weather previews, screenshots, probes). For tuning and testing only.");
         AutoUpdate = Config.Bind("Updates", "AutoUpdate", true, "Looks for a newer version on GitHub when the game starts and puts it in place for the next start.");

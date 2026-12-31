@@ -1,118 +1,547 @@
+using System;
 using System.Collections.Generic;
+using DiceKingdoms.Interface;
 using UnityEngine;
 using UnityEngine.Rendering.HighDefinition;
 using Object = UnityEngine.Object;
 
 namespace Weather;
 
-// Night: the windows of the houses glow brighter (the game's own glowing palette cells, turned up), the houses nearest
-// the view throw a warm light around them, and a low mist rises in which those lights glow. All of it fades in at dusk
-// and out at dawn with the clock of the day.
+// Night. The windows of the houses glow (the game's own glowing palette cells, turned up a little) and throw their light
+// out onto the ground: a light at every window in view, shaped like the window with its cross of bars, cast down in
+// front of it, so a lit window makes a patch of light on the ground and whatever stands in it casts a shadow (the
+// nearest windows have real shadows). The villagers out at night carry a small lantern. A low mist rises in which the
+// lights glow. All of it fades in at dusk and out at dawn with the clock of the day.
+//
+// The windows are found in the building models themselves: the faces painted with the palette cells that glow, grouped
+// into windows, once per model.
 internal static class Night
 {
     public static float Level { get; private set; }
     public static float MistAmount => Plugin.NightMist.Value && Plugin.DayNight.Value ? Level * 0.3f : 0f;
     public static bool WantsMist => MistAmount > 0.03f;
-    public static float Lumens = 70f;
+    public static float Lumens = 70f;              // a window of one square unit (test command lamps N)
 
+    // ---- the glow of the windows themselves ----
     static readonly List<(Material M, float Factor)> Glows = new();
     static readonly HashSet<int> Seen = new();
-    static float _nextScan, _appliedGlow = -1f, _nextPlace;
+    static float _appliedGlow = -1f;
     static readonly int EmissionFactor = Shader.PropertyToID("_EmissionFactor");
+    static readonly int EmissionPalette = Shader.PropertyToID("_EmissionPalette");
 
-    const int MaxLights = 10;
-    static readonly List<(GameObject Go, Light L, HDAdditionalLightData Hd, float Size, float Phase)> Lamps = new();
-    static readonly List<(Vector3 At, float Size)> Houses = new();
+    // ---- windows ----
+    struct Win { public Vector3 Pos, Normal; public float Size; public bool Lamp; }
+    struct Spot { public Vector3 Pos, Normal; public float Size; public long Key; public bool Lamp; }
+    static readonly Dictionary<int, Win[]> ByMesh = new();          // per model (mesh id, emission palette id)
+    static readonly Dictionary<int, bool[]> Glowing = new();        // per emission palette: which of the 64 cells glow
+    static readonly List<Spot> Spots = new();
+    static readonly HashSet<string> Unreadable = new();
+    static float _nextScan, _nextPick;
+    static int _scanned;
+
+    sealed class Lamp
+    {
+        public GameObject Go;
+        public Light L;
+        public HDAdditionalLightData Hd;
+        public long Key = -1;
+        public float Fade, Size, Phase;
+        public bool Want, Shadow, Point;
+    }
+    const int MaxLamps = 56, MaxShadows = 8;
+    static readonly List<Lamp> Lamps = new();
+    static Texture2D _cookie;
+
+    // ---- lanterns ----
+    sealed class Lantern
+    {
+        public InhabitantVisual Iv;
+        public Transform Model, Hand;
+        public GameObject Go;
+        public Light L;
+        public HDAdditionalLightData Hd;
+        public float Phase;
+        public bool Lit;
+    }
+    const int MaxLanterns = 24;
+    static readonly Dictionary<IntPtr, Lantern> Lanterns = new();
+    static readonly List<IntPtr> Gone = new();
+    static float _nextLanterns;
+    static Mesh _lanternMesh;
+    static Material _lanternMat;
 
     public static void Frame(float dt, float t)
     {
         Level = Mathf.MoveTowards(Level, Plugin.NightLights.Value || Plugin.NightMist.Value ? Day.NightLevel : 0f, dt * 0.5f);
         bool lights = Plugin.NightLights.Value && Level > 0.02f;
-        if (!lights) { if (_appliedGlow > 0f || Lamps.Count > 0) Restore(); return; }
-        if (t > _nextScan) { _nextScan = t + 8f; Scan(); }
-        // The windows: up to twice as bright at full night.
+        if (!lights) { if (_appliedGlow > 0f || Lamps.Count > 0 || Lanterns.Count > 0) Restore(); return; }
+        if (t > _nextScan) { _nextScan = t + 4f; Plugin.Try("night scan", Scan); }
         if (Mathf.Abs(Level - _appliedGlow) > 0.01f)
         {
             _appliedGlow = Level;
-            foreach (var (m, f) in Glows) if (m != null) m.SetFloat(EmissionFactor, f * (1f + 1.1f * Level));
+            foreach (var (m, f) in Glows) if (m != null) m.SetFloat(EmissionFactor, f * (1f + 0.6f * Level));
         }
-        if (t > _nextPlace) { _nextPlace = t + 1.5f; Place(); }
-        for (int i = 0; i < Lamps.Count; i++)
+        if (t > _nextPick) { _nextPick = t + 0.35f; Plugin.Try("window lights", Pick); }
+        foreach (var lamp in Lamps)
         {
-            var (go, l, hd, size, phase) = Lamps[i];
-            if (go == null || !go.activeSelf) continue;
-            // A gentle flicker, like a hearth behind the window.
-            float flicker = 0.9f + 0.1f * Mathf.Sin(t * 2.3f + phase) * Mathf.Sin(t * 3.7f + phase * 2f);
-            hd.intensity = Lumens * Level * size * flicker;
+            lamp.Fade = Mathf.MoveTowards(lamp.Fade, lamp.Want ? 1f : 0f, dt * 2.5f);
+            bool on = lamp.Fade > 0.001f;
+            if (lamp.Go.activeSelf != on) lamp.Go.SetActive(on);
+            if (!on) continue;
+            // A gentle flicker, like a hearth inside.
+            float flicker = lamp.Point ? 0.78f + 0.22f * Mathf.Sin(t * 8.3f + lamp.Phase) * Mathf.Sin(t * 5.1f + lamp.Phase * 2f)
+                : 0.9f + 0.1f * Mathf.Sin(t * 2.3f + lamp.Phase) * Mathf.Sin(t * 3.7f + lamp.Phase * 2f);
+            lamp.Hd.intensity = Lumens * Level * lamp.Size * flicker * lamp.Fade;
+        }
+        if (t > _nextLanterns) { _nextLanterns = t + 1f; Plugin.Try("lanterns", Lanterns_); }
+        foreach (var l in Lanterns.Values)
+        {
+            if (!l.Lit || l.Hd == null) continue;
+            float flicker = 0.8f + 0.2f * Mathf.Sin(t * 9.1f + l.Phase) * Mathf.Sin(t * 5.3f + l.Phase * 3f);
+            l.Hd.intensity = 9f * Level * flicker;
         }
     }
 
-    // The glowing materials of the buildings, with what the game gives them.
+    // ---- finding the windows ----
+
     static void Scan()
     {
+        Spots.Clear();
         foreach (var g in Ground.All)
         {
             var b = g.transform.Find("Buildings");
             if (b == null) continue;
             foreach (var r in b.GetComponentsInChildren<MeshRenderer>(false))
             {
+                if (r == null || !r.enabled) continue;
+                string name = r.name;
+                // Only the nearest level of detail: the others are the same windows again.
+                if (name.EndsWith("_LOD1", StringComparison.Ordinal) || name.EndsWith("_LOD2", StringComparison.Ordinal) || name.EndsWith("_LOD3", StringComparison.Ordinal)) continue;
                 var m = r.sharedMaterial;
                 if (m == null || !m.HasProperty(EmissionFactor)) continue;
-                if (!Seen.Add(m.GetInstanceID())) continue;
-                float f = m.GetFloat(EmissionFactor);
-                if (f > 0.001f) Glows.Add((m, f));
+                float factor = m.GetFloat(EmissionFactor);
+                if (Seen.Add(m.GetInstanceID()) && factor > 0.001f) Glows.Add((m, factor));
+                if (factor <= 0.001f) continue;
+                var mf = r.GetComponent<MeshFilter>();
+                var mesh = mf != null ? mf.sharedMesh : null;
+                if (mesh == null) continue;
+                var wins = WindowsOf(mesh, r);
+                if (wins.Length == 0) continue;
+                var tr = r.transform;
+                float scale = Mathf.Abs(tr.lossyScale.x);
+                long id = r.GetInstanceID();
+                for (int i = 0; i < wins.Length; i++)
+                {
+                    var w = wins[i];
+                    Vector3 n = tr.TransformDirection(w.Normal);
+                    Spots.Add(new Spot { Pos = tr.TransformPoint(w.Pos), Normal = n.normalized, Size = w.Size * scale, Key = id * 64 + i, Lamp = w.Lamp });
+                }
             }
         }
         _appliedGlow = -1f;
+        if (Spots.Count != _scanned) { _scanned = Spots.Count; Plugin.L.LogInfo($"Night: {Spots.Count} lit windows on the islands ({ByMesh.Count} building models looked at{(Unreadable.Count > 0 ? $", {Unreadable.Count} unknown" : "")})."); }
     }
 
-    // Warm lights at the houses nearest the middle of the view.
-    static void Place()
+    // The windows of one model: faces painted with glowing cells, standing upright, grouped by nearness.
+    static Win[] WindowsOf(Mesh mesh, MeshRenderer r)
     {
-        Houses.Clear();
-        var focus = View.Focus;
-        float reach = Mathf.Clamp(View.Wide * 0.55f, 12f, 60f);
-        foreach (var g in Ground.All)
+        var mats = r.sharedMaterials;
+        var tex0 = mats.Length > 0 && mats[0] != null ? mats[0].GetTexture(EmissionPalette) : null;
+        int key = mesh.GetInstanceID() * 397 ^ (tex0 != null ? tex0.GetInstanceID() : 0);
+        if (ByMesh.TryGetValue(key, out var have)) return have;
+        var found = Array.Empty<Win>();
+        // The game's models are not readable while it runs: their windows come from the table made from them
+        // (WindowTable). A readable model that is not in it (a mod's) is looked at here.
+        if (Table().TryGetValue(mesh.name, out var known)) found = known;
+        else if (mesh.isReadable)
         {
-            var b = g.transform.Find("Buildings");
-            if (b == null) continue;
-            for (int i = 0; i < b.childCount; i++)
+            try { found = Find(mesh, mats, Mathf.Abs(r.transform.lossyScale.x)); }
+            catch (Exception e) { if (Unreadable.Add(mesh.name)) Plugin.L.LogWarning($"Night: windows of '{mesh.name}': {e.Message}"); }
+        }
+        else Unreadable.Add(mesh.name);
+        ByMesh[key] = found;
+        return found;
+    }
+
+    static Dictionary<string, Win[]> _table;
+
+    static Dictionary<string, Win[]> Table()
+    {
+        if (_table != null) return _table;
+        _table = new Dictionary<string, Win[]>();
+        foreach (var line in WindowTable.Data.Split('\n'))
+        {
+            int eq = line.IndexOf('=');
+            if (eq <= 0) continue;
+            var list = new List<Win>();
+            foreach (var item in line.Substring(eq + 1).Split(';'))
             {
-                var c = b.GetChild(i);
-                if (!c.gameObject.activeInHierarchy) continue;
-                Vector3 p = c.position;
-                if (Mathf.Abs(p.x - focus.x) > reach || Mathf.Abs(p.z - focus.z) > reach) continue;
-                var r = c.GetComponentInChildren<MeshRenderer>();
-                if (r == null) continue;
-                var bounds = r.bounds;
-                float size = Mathf.Clamp(bounds.extents.magnitude, 0.4f, 2.5f);
-                if (size < 0.45f) continue;
-                Houses.Add((new Vector3(bounds.center.x, bounds.min.y + bounds.size.y * 0.45f, bounds.center.z), size));
+                var f = item.Substring(1).Split(',');
+                if (f.Length != 7) continue;
+                float F(int i) => float.Parse(f[i], System.Globalization.CultureInfo.InvariantCulture);
+                list.Add(new Win { Lamp = item[0] == 'l', Pos = new Vector3(F(0), F(1), F(2)), Normal = new Vector3(F(3), F(4), F(5)), Size = F(6) });
+            }
+            _table[line.Substring(0, eq).Trim()] = list.ToArray();
+        }
+        return _table;
+    }
+
+    static Win[] Find(Mesh mesh, Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Material> mats, float scale)
+    {
+        var gv = mesh.vertices; var gu = mesh.uv;
+        if (gu.Length != gv.Length) return Array.Empty<Win>();
+        var verts = new Vector3[gv.Length]; var uvs = new Vector2[gu.Length];
+        for (int i = 0; i < gv.Length; i++) { verts[i] = gv[i]; uvs[i] = gu[i]; }
+        var subs = new List<int[]>();
+        for (int k = 0; k < mesh.subMeshCount; k++) { var t = mesh.GetTriangles(k); var x = new int[t.Length]; for (int i = 0; i < x.Length; i++) x[i] = t[i]; subs.Add(x); }
+        return Find(verts, uvs, subs, mats, scale);
+    }
+
+    static Win[] Find(Vector3[] verts, Vector2[] uvs, List<int[]> subs, Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppReferenceArray<Material> mats, float scale)
+    {
+        var cs = new List<Vector3>();     // emissive faces: centre, normal, area
+        var ns = new List<Vector3>();
+        var areas = new List<float>();
+        for (int sub = 0; sub < subs.Count; sub++)
+        {
+            var mat = mats.Length > 0 ? mats[Math.Min(sub, mats.Length - 1)] : null;
+            var glow = GlowingCells(mat);
+            if (glow == null) continue;
+            var tris = subs[sub];
+            for (int i = 0; i + 2 < tris.Length && cs.Count < 4000; i += 3)
+            {
+                int ia = tris[i], ib = tris[i + 1], ic = tris[i + 2];
+                Vector2 ua = uvs[ia], ub = uvs[ib], uc = uvs[ic];
+                float u = (ua.x + ub.x + uc.x) / 3f, v = (ua.y + ub.y + uc.y) / 3f;
+                int cx = Math.Clamp((int)(u * 8f), 0, 7), cy = Math.Clamp((int)(v * 8f), 0, 7);
+                if (!glow[cy * 8 + cx]) continue;
+                Vector3 a = verts[ia], b = verts[ib], c = verts[ic];
+                var cross = Vector3.Cross(b - a, c - a);
+                float area = cross.magnitude * 0.5f;
+                if (area < 1e-6f) continue;
+                cs.Add((a + b + c) / 3f);
+                ns.Add(cross / (area * 2f));
+                areas.Add(area);
             }
         }
-        Houses.Sort((a, b) => ((a.At - focus).sqrMagnitude).CompareTo((b.At - focus).sqrMagnitude));
-        for (int i = 0; i < MaxLights; i++)
+        if (cs.Count == 0) return Array.Empty<Win>();
+        // Group the faces: near each other (in world units) and facing the same way.
+        int n = cs.Count;
+        var parent = new int[n];
+        for (int i = 0; i < n; i++) parent[i] = i;
+        int Root(int i) { while (parent[i] != i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; }
+        float near = 0.2f / Mathf.Max(scale, 1e-4f);
+        float near2 = near * near;
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++)
+                if ((cs[i] - cs[j]).sqrMagnitude < near2 && Vector3.Dot(ns[i], ns[j]) > 0.8f)
+                {
+                    int ri = Root(i), rj = Root(j);
+                    if (ri != rj) parent[ri] = rj;
+                }
+        var sums = new Dictionary<int, (Vector3 P, Vector3 N, float A)>();
+        for (int i = 0; i < n; i++)
         {
-            if (i >= Houses.Count) { if (i < Lamps.Count && Lamps[i].Go != null && Lamps[i].Go.activeSelf) Lamps[i].Go.SetActive(false); continue; }
-            if (i >= Lamps.Count)
-            {
-                var go = new GameObject("dice-weather-house-light");
-                Object.DontDestroyOnLoad(go);
-                var hd = go.AddHDLight(HDLightTypeAndShape.Point);
-                var l = go.GetComponent<Light>();
-                hd.color = new Color(1f, 0.68f, 0.38f);
-                hd.intensity = 0f;
-                hd.volumetricDimmer = 3f;
-                l.shadows = LightShadows.None;
-                Lamps.Add((go, l, hd, 1f, Random.value * 10f));
-            }
-            var (lg, ll, lhd, _, ph) = Lamps[i];
-            var (at, s) = Houses[i];
-            lg.transform.position = at;
-            lhd.range = 2.2f + s * 1.6f;
-            Lamps[i] = (lg, ll, lhd, s, ph);
-            if (!lg.activeSelf) lg.SetActive(true);
+            int k = Root(i);
+            sums.TryGetValue(k, out var s);
+            sums[k] = (s.P + cs[i] * areas[i], s.N + ns[i] * areas[i], s.A + areas[i]);
         }
+        var wins = new List<Win>();
+        foreach (var s in sums.Values)
+        {
+            var normal = s.N / s.A;
+            if (normal.magnitude < 0.5f) continue;      // faces pointing every way: not a window
+            normal = normal.normalized;
+            // Upright faces only: a window or a door, not glowing bits on a roof or a field of wheat.
+            if (Mathf.Abs(normal.y) > 0.6f) continue;
+            float size = Mathf.Sqrt(s.A) * scale;
+            if (size < 0.03f) continue;
+            wins.Add(new Win { Pos = s.P / s.A, Normal = normal, Size = Mathf.Sqrt(s.A) });
+            if (wins.Count >= 63) break;
+        }
+        return wins.ToArray();
+    }
+
+    // Which palette cells glow in a material (its emission palette, read back once).
+    static bool[] GlowingCells(Material m)
+    {
+        if (m == null || !m.HasProperty(EmissionPalette) || !m.HasProperty(EmissionFactor) || m.GetFloat(EmissionFactor) <= 0.001f) return null;
+        var tex = m.GetTexture(EmissionPalette);
+        if (tex == null) return null;
+        int id = tex.GetInstanceID();
+        if (Glowing.TryGetValue(id, out var have)) return have;
+        int w = tex.width, h = tex.height;
+        var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+        var before = RenderTexture.active;
+        Graphics.Blit(tex, rt);
+        RenderTexture.active = rt;
+        var copy = new Texture2D(w, h, TextureFormat.RGBA32, false, false);
+        copy.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+        copy.Apply(false);
+        RenderTexture.active = before;
+        RenderTexture.ReleaseTemporary(rt);
+        var cells = new bool[64];
+        int lit = 0;
+        for (int cy = 0; cy < 8; cy++)
+            for (int cx = 0; cx < 8; cx++)
+            {
+                var c = copy.GetPixelBilinear((cx + 0.5f) / 8f, (cy + 0.5f) / 8f);
+                if (Mathf.Max(c.r, Mathf.Max(c.g, c.b)) > 0.1f) { cells[cy * 8 + cx] = true; lit++; }
+            }
+        Object.Destroy(copy);
+        Glowing[id] = cells;
+        Plugin.L.LogInfo($"Night: emission palette '{tex.name}' ({w}x{h}) has {lit} glowing cells.");
+        return cells;
+    }
+
+    // ---- lights at the windows in view ----
+
+    static readonly List<(float D, int I)> Order = new();
+    static readonly Dictionary<long, int> Chosen = new();
+
+    static void Pick()
+    {
+        var cam = View.Cam;
+        if (cam == null) return;
+        Vector3 camPos = cam.transform.position;
+        Order.Clear();
+        for (int i = 0; i < Spots.Count; i++)
+        {
+            var s = Spots[i];
+            // Facing away from the camera still lights the ground in view; only what is off the screen is left out.
+            Vector3 vp = cam.WorldToViewportPoint(s.Pos);
+            if (vp.z <= 0f || vp.x < -0.12f || vp.x > 1.12f || vp.y < -0.12f || vp.y > 1.12f) continue;
+            Order.Add(((s.Pos - camPos).sqrMagnitude, i));
+        }
+        Order.Sort((a, b) => a.D.CompareTo(b.D));
+        Chosen.Clear();
+        for (int k = 0; k < Order.Count && k < MaxLamps; k++) Chosen[Spots[Order[k].I].Key] = k;
+        // Lights already on a chosen window stay there; the rest go out and are given to new windows.
+        foreach (var lamp in Lamps) lamp.Want = lamp.Key >= 0 && Chosen.ContainsKey(lamp.Key);
+        foreach (var lamp in Lamps) if (lamp.Want) Chosen.Remove(lamp.Key);
+        foreach (var pair in Chosen)
+        {
+            var s = Spots[Order[pair.Value].I];
+            Lamp free = null;
+            foreach (var lamp in Lamps) if (!lamp.Want && lamp.Fade <= 0.001f && lamp.Point == s.Lamp) { free = lamp; break; }
+            if (free == null)
+            {
+                if (Lamps.Count >= MaxLamps + 8) continue;
+                free = Make(s.Lamp);
+                Lamps.Add(free);
+            }
+            Aim(free, s);
+            free.Key = s.Key;
+            free.Want = true;
+        }
+        // Real shadows for the nearest few lit windows only.
+        Nearest.Clear();
+        for (int k = 0; k < Order.Count && Nearest.Count < MaxShadows; k++) if (!Spots[Order[k].I].Lamp) Nearest.Add(Spots[Order[k].I].Key);
+        foreach (var lamp in Lamps) SetShadow(lamp, lamp.Want && Nearest.Contains(lamp.Key));
+    }
+
+    static readonly HashSet<long> Nearest = new();
+
+    // A window's light (a spot through the window's frame) or a lamp's (a torch, a lantern on a post: a point).
+    static Lamp Make(bool point)
+    {
+        var go = new GameObject(point ? "dice-weather-lamp-light" : "dice-weather-window-light");
+        Object.DontDestroyOnLoad(go);
+        go.SetActive(false);
+        var hd = go.AddHDLight(point ? HDLightTypeAndShape.Point : HDLightTypeAndShape.PyramidSpot);
+        var l = go.GetComponent<Light>();
+        hd.color = point ? new Color(1f, 0.6f, 0.3f) : new Color(1f, 0.66f, 0.36f);
+        hd.intensity = 0f;
+        hd.volumetricDimmer = 2f;
+        l.shadows = LightShadows.None;
+        if (point) return new Lamp { Go = go, L = l, Hd = hd, Point = true, Phase = UnityEngine.Random.value * 10f };
+        hd.SetSpotAngle(100f);
+        hd.aspectRatio = 1f;
+        hd.volumetricDimmer = 2f;
+        hd.shadowNearPlane = 0.02f;
+        hd.SetCookie(Cookie());
+        l.shadows = LightShadows.None;
+        return new Lamp { Go = go, L = l, Hd = hd, Phase = UnityEngine.Random.value * 10f };
+    }
+
+    // In front of the window, looking out and down at the ground before it.
+    static void Aim(Lamp lamp, Spot s)
+    {
+        if (lamp.Point)
+        {
+            lamp.Go.transform.position = s.Pos;
+            lamp.Size = Mathf.Clamp(s.Size * 3f + 0.2f, 0.25f, 0.9f);
+            lamp.Hd.range = Mathf.Clamp(1.2f + s.Size * 6f, 1.2f, 3f);
+            return;
+        }
+        var flat = new Vector3(s.Normal.x, 0f, s.Normal.z);
+        flat = flat.sqrMagnitude > 1e-4f ? flat.normalized : Vector3.forward;
+        var dir = (flat * 0.77f + Vector3.down * 0.64f).normalized;        // about 40 degrees down
+        lamp.Go.transform.position = s.Pos + flat * 0.04f;
+        lamp.Go.transform.rotation = UnityEngine.Quaternion.LookRotation(dir, Vector3.up);
+        lamp.Size = Mathf.Clamp(s.Size * s.Size * 6f + 0.25f, 0.3f, 1.6f);
+        lamp.Hd.range = Mathf.Clamp(1.4f + s.Size * 6f, 1.6f, 4.5f);
+        lamp.Hd.aspectRatio = 1f;
+    }
+
+    static void SetShadow(Lamp lamp, bool on)
+    {
+        if (lamp.Shadow == on) return;
+        lamp.Shadow = on;
+        lamp.L.shadows = on ? LightShadows.Soft : LightShadows.None;
+        if (on)
+        {
+            lamp.Hd.SetShadowResolutionOverride(true);
+            lamp.Hd.SetShadowResolution(256);
+        }
+    }
+
+    // The window's light: four panes with a cross of bars and a frame, soft at the edges.
+    static Texture2D Cookie()
+    {
+        if (_cookie != null) return _cookie;
+        const int N = 64;
+        _cookie = new Texture2D(N, N, TextureFormat.RGBA32, false, true) { name = "dice-weather-window-cookie", wrapMode = TextureWrapMode.Clamp };
+        _cookie.hideFlags = HideFlags.HideAndDontSave;
+        static float Smooth(float a, float b, float x) { float t = Mathf.Clamp01((x - a) / (b - a)); return t * t * (3f - 2f * t); }
+        for (int y = 0; y < N; y++)
+            for (int x = 0; x < N; x++)
+            {
+                float u = (x + 0.5f) / N, v = (y + 0.5f) / N;
+                float edge = Mathf.Min(Mathf.Min(u, 1f - u), Mathf.Min(v, 1f - v));
+                float frame = Smooth(0.06f, 0.14f, edge);
+                float bars = Smooth(0.025f, 0.05f, Mathf.Abs(u - 0.5f)) * Smooth(0.025f, 0.05f, Mathf.Abs(v - 0.5f));
+                float k = frame * (0.12f + 0.88f * bars);
+                _cookie.SetPixel(x, y, new Color(k, k, k, k));
+            }
+        _cookie.Apply(false);
+        return _cookie;
+    }
+
+    // ---- lanterns ----
+
+    static void Lanterns_()
+    {
+        bool want = Level > 0.25f;
+        Gone.Clear();
+        foreach (var pair in Lanterns) if (pair.Value.Iv == null) Gone.Add(pair.Key);
+        foreach (var k in Gone) { Drop(Lanterns[k]); Lanterns.Remove(k); }
+        if (!want) { foreach (var l in Lanterns.Values) Show(l, false, false); return; }
+        var cam = View.Cam;
+        if (cam == null) return;
+        Vector3 camPos = cam.transform.position;
+        var near = new List<(float D, Lantern L)>();
+        foreach (var iv in Object.FindObjectsOfType<InhabitantVisual>())
+        {
+            if (iv == null) continue;
+            if (!Lanterns.TryGetValue(iv.Pointer, out var l)) Lanterns[iv.Pointer] = l = new Lantern { Iv = iv, Phase = UnityEngine.Random.value * 10f };
+            var model = iv.animator != null && iv.animator.isActiveAndEnabled ? iv.animator.transform : null;
+            if (model == null || !iv.gameObject.activeInHierarchy) { Show(l, false, false); continue; }
+            if (l.Model != model) { l.Model = model; l.Hand = Hand(model); Attach(l); }
+            Vector3 p = iv.transform.position;
+            Vector3 vp = cam.WorldToViewportPoint(p);
+            bool seen = vp.z > 0f && vp.x > -0.1f && vp.x < 1.1f && vp.y > -0.1f && vp.y < 1.1f;
+            if (!seen) { Show(l, false, false); continue; }
+            near.Add(((p - camPos).sqrMagnitude, l));
+        }
+        near.Sort((a, b) => a.D.CompareTo(b.D));
+        for (int i = 0; i < near.Count; i++) Show(near[i].L, true, i < MaxLanterns);
+    }
+
+    static Transform Hand(Transform model)
+    {
+        foreach (var t in model.GetComponentsInChildren<Transform>(true)) if (t.name == "DEF-hand.L") return t;
+        return null;
+    }
+
+    static void Attach(Lantern l)
+    {
+        if (l.Go == null)
+        {
+            l.Go = new GameObject("dice-weather-lantern");
+            var body = new GameObject("glow");
+            body.transform.SetParent(l.Go.transform, false);
+            body.AddComponent<MeshFilter>().sharedMesh = LanternMesh();
+            var mr = body.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = LanternMaterial();
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            var lightGo = new GameObject("light");
+            lightGo.transform.SetParent(l.Go.transform, false);
+            lightGo.transform.localPosition = new Vector3(0f, 0.02f, 0f);
+            l.Hd = lightGo.AddHDLight(HDLightTypeAndShape.Point);
+            l.L = lightGo.GetComponent<Light>();
+            l.Hd.color = new Color(1f, 0.62f, 0.3f);
+            l.Hd.range = 1.4f;
+            l.Hd.intensity = 0f;
+            l.Hd.volumetricDimmer = 2f;
+            l.L.shadows = LightShadows.None;
+        }
+        var parent = l.Hand != null ? l.Hand : l.Model;
+        l.Go.transform.SetParent(parent, false);
+        float s = Mathf.Abs(parent.lossyScale.x);
+        l.Go.transform.localScale = Vector3.one * (1f / Mathf.Max(s, 1e-4f));
+        // Hanging just below the hand (or at the hip, without one).
+        Vector3 at = parent.position;
+        l.Go.transform.position = at + (l.Hand != null ? Vector3.down * 0.035f : Vector3.up * 0.12f);
+        l.Go.transform.rotation = UnityEngine.Quaternion.identity;
+    }
+
+    static void Show(Lantern l, bool body, bool light)
+    {
+        if (l.Go == null) return;
+        if (l.Go.activeSelf != body) l.Go.SetActive(body);
+        l.Lit = body && light;
+        if (l.L != null && l.L.enabled != l.Lit) l.L.enabled = l.Lit;
+    }
+
+    static void Drop(Lantern l) { if (l.Go != null) Object.Destroy(l.Go); l.Go = null; }
+
+    // A small lantern: a glowing box with a dark cap, in the game's flat low-poly look.
+    static Mesh LanternMesh()
+    {
+        if (_lanternMesh != null) return _lanternMesh;
+        const float w = 0.016f, h = 0.022f;
+        var corners = new[]
+        {
+            new Vector3(-w, -h, -w), new Vector3(w, -h, -w), new Vector3(w, h, -w), new Vector3(-w, h, -w),
+            new Vector3(-w, -h, w), new Vector3(w, -h, w), new Vector3(w, h, w), new Vector3(-w, h, w),
+        };
+        int[] quads = { 0, 3, 2, 1, 4, 5, 6, 7, 0, 4, 7, 3, 1, 2, 6, 5, 3, 7, 6, 2, 0, 1, 5, 4 };
+        var v = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector3>(24);
+        var tri = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<int>(36);
+        for (int f = 0; f < 6; f++)
+        {
+            for (int k = 0; k < 4; k++) v[f * 4 + k] = corners[quads[f * 4 + k]];
+            int b = f * 4, ti = f * 6;
+            tri[ti] = b; tri[ti + 1] = b + 1; tri[ti + 2] = b + 2; tri[ti + 3] = b; tri[ti + 4] = b + 2; tri[ti + 5] = b + 3;
+        }
+        _lanternMesh = new Mesh { name = "dice-weather-lantern" };
+        _lanternMesh.hideFlags = HideFlags.HideAndDontSave;
+        _lanternMesh.vertices = v;
+        _lanternMesh.triangles = tri;
+        _lanternMesh.RecalculateNormals();
+        _lanternMesh.RecalculateBounds();
+        return _lanternMesh;
+    }
+
+    static Material LanternMaterial()
+    {
+        if (_lanternMat != null) return _lanternMat;
+        var shader = Shader.Find("HDRP/Unlit");
+        _lanternMat = new Material(shader) { name = "dice-weather-lantern" };
+        _lanternMat.hideFlags = HideFlags.HideAndDontSave;
+        _lanternMat.SetColor("_UnlitColor", new Color(1f, 0.72f, 0.36f, 1f));
+        return _lanternMat;
+    }
+
+    // ---- test ----
+
+    public static string Describe()
+    {
+        int on = 0, shadows = 0, lit = 0;
+        foreach (var l in Lamps) { if (l.Want) on++; if (l.Shadow && l.Want) shadows++; }
+        foreach (var l in Lanterns.Values) if (l.Lit) lit++;
+        return $"night {Level:0.00}: {Spots.Count} windows, {on} lit in view ({shadows} with shadows), {lit} lanterns of {Lanterns.Count}";
     }
 
     public static void Restore()
@@ -121,5 +550,7 @@ internal static class Night
         _appliedGlow = -1f;
         foreach (var l in Lamps) if (l.Go != null) Object.Destroy(l.Go);
         Lamps.Clear();
+        foreach (var l in Lanterns.Values) Drop(l);
+        Lanterns.Clear();
     }
 }

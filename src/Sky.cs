@@ -72,6 +72,8 @@ internal static class Sky
         Plugin.Try("storm off", Storm.Clear);
         Plugin.Try("storms off", Thunder.Clear);
         Plugin.Try("night off", Night.Restore);
+        Plugin.Try("wet off", Wet.Clear);
+        Plugin.Try("sway off", Sway.Restore);
         Plugin.Try("twister off", Twister.Clear);
         Plugin.Try("bits off", Bits.Clear);
         _effectsOn = false;
@@ -209,6 +211,8 @@ internal static class Sky
         Haze.Frame(dt, t); Driver.Lap(3);
         Overcast.Frame(dt, t);
         Storm.Frame(dt, t);
+        Wet.Frame(dt, t);
+        Sway.Frame(dt, t);
         Bits.Frame(dt, t); Driver.Lap(4);
         Twister.Frame(dt, t); Driver.Lap(5);
     }

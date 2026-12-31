@@ -164,7 +164,7 @@ internal static class Thunder
     // ---- how stormy a place is ----
 
     // How the storm changes the sea (tunable from the test commands).
-    public static float SeaAmp = 0.35f, SeaScale = 0.8f, SeaTime = 0.8f, FoamThr = 0.08f, FoamScale = 2f, FoamTime = 1.5f, SeaDark = 0.35f, SeaLift = 0f;
+    public static float SeaAmp = 0.45f, SeaScale = 0.8f, SeaTime = 0.8f, FoamThr = 0.08f, FoamScale = 2f, FoamTime = 1.5f, SeaDark = 0.35f, SeaLift = 0f;
     public static bool SeaLandSink = false;
     public static void SeaRetune() { _seaApplied = -1f; }
 
@@ -238,7 +238,7 @@ internal static class Thunder
             while (c.Next < c.Strikes.Count && c.Strikes[c.Next].Age <= age)
             {
                 var off = c.Strikes[c.Next++].Off;
-                if (Plugin.Lightning.Value && age < c.Life) Storm.StrikeAt(centre + off);
+                if (Plugin.Lightning.Value && age < c.Life) Storm.StrikeAt(InView(centre, off, c.Radius));
             }
             float grown = c.Grown(t);
             // Flashes inside the cloud between the strikes.
@@ -260,6 +260,25 @@ internal static class Thunder
         SheetFrame(dt);
         Whitecaps(dt, t);
         Plugin.Try("storm sea", () => SeaFrame(dt, t));
+    }
+
+    // Where a strike comes down: if the storm reaches over what is on the screen, somewhere there (the same planned
+    // moment, the spot moved into view, so the lightning is seen); otherwise where it was planned.
+    static Vector3 InView(Vector3 centre, Vector3 off, float radius)
+    {
+        var f = View.Focus;
+        float half = Mathf.Clamp(View.Height * 0.55f, 6f, 35f);
+        var d = f - centre; d.y = 0f;
+        if (d.magnitude > radius * 0.75f + half) return centre + off;
+        // Pick inside both the storm (0.7 of its radius) and the view, near the planned offset's direction.
+        for (int i = 0; i < 8; i++)
+        {
+            var p = f + new Vector3((Rnd * 2f - 1f) * half * 0.8f, 0f, (Rnd * 2f - 1f) * half * 0.6f);
+            var q = p - centre; q.y = 0f;
+            if (q.magnitude <= radius * 0.7f) return p;
+        }
+        var toward = d.magnitude > 0.01f ? d.normalized : Vector3.forward;
+        return centre + toward * Mathf.Min(d.magnitude, radius * 0.7f);
     }
 
     static bool Find()
@@ -400,8 +419,8 @@ internal static class Thunder
             var p0 = c.Shaft.parameters;
             p0.albedo = new Color(0.56f, 0.6f, 0.67f);
             p0.volumeMask = null;
-            p0.size = new Vector3(c.Radius * 1.5f, 46f, c.Radius * 1.5f);
-            p0.positiveFade = new Vector3(0.4f, 0.15f, 0.4f);
+            p0.size = new Vector3(c.Radius * 1.5f, CloudBase + 1f, c.Radius * 1.5f);
+            p0.positiveFade = new Vector3(0.4f, 0.06f, 0.4f);
             p0.negativeFade = new Vector3(0.4f, 0.03f, 0.4f);
             p0.invertFade = false;
             p0.distanceFadeStart = 9000f;
@@ -411,7 +430,7 @@ internal static class Thunder
         }
         if (!Haze.VolumetricsOn) return;
         var go2 = c.Shaft.gameObject;
-        go2.transform.position = new Vector3(centre.x, 22f, centre.z);
+        go2.transform.position = new Vector3(centre.x, (CloudBase + 1f) * 0.5f - 0.5f, centre.z);
         var p = c.Shaft.parameters;
         p.meanFreePath = 1f / Mathf.Lerp(1f / 600f, 1f / 28f, r);
         c.Shaft.parameters = p;
@@ -426,6 +445,7 @@ internal static class Thunder
     static float _seaK, _seaApplied = -1f;
     static bool _seaSaved;
     static float _amp0, _scale0, _time0, _foam0, _foamTime0, _foamScale0;
+    static bool _seaFine;
     public static Material WaterMat => _waterSrc;
     static Color _shallow0, _deep0;
 
@@ -454,13 +474,15 @@ internal static class Thunder
         _seaApplied = _seaK;
         float k = _seaK;
         var m = _waterSrc;
+        // Only what changes smoothly: the height of the waves, the amount of foam, the colour. The shader's speeds and
+        // sizes multiply the time and the position, so the least change of one throws the whole sea into another
+        // phase at once (the sea jumps); those stay as the game has them.
         m.SetFloat("_DisplacementAmplitude", _amp0 + SeaAmp * k);
-        m.SetFloat("_DisplacementScale", _scale0 * (1f + SeaScale * k));
-        m.SetFloat("_DisplacementTimeScale", _time0 * (1f + SeaTime * k));
         m.SetFloat("_SeaFoamThreshold", _foam0 + FoamThr * k);
-        m.SetFloat("_SeaFoamTimeScale", _foamTime0 * (1f + FoamTime * k));
-        // More foam under a storm, broken up finer (the game's comes in big round blobs that would read as pebbles).
-        m.SetFloat("_SeaFoamScale", _foamScale0 * (1f + FoamScale * k));
+        // Finer foam under a storm (the game's comes in big round blobs that would read as pebbles): switched once,
+        // while there is next to no foam to see jump.
+        bool fine = _seaFine ? k > 0.02f : k > 0.035f;
+        if (fine != _seaFine) { _seaFine = fine; m.SetFloat("_SeaFoamScale", _foamScale0 * (fine ? 1f + FoamScale : 1f)); }
         var dark = new Color(0.12f, 0.36f, 0.5f, 1f);
         m.SetColor("_ShallowColor", Color.Lerp(_shallow0, dark, SeaDark * k));
         m.SetColor("_DeepColor", Color.Lerp(_deep0, dark, SeaDark * 1.1f * k));
@@ -475,6 +497,7 @@ internal static class Thunder
         m.SetFloat("_DisplacementTimeScale", _time0); m.SetFloat("_SeaFoamThreshold", _foam0);
         m.SetFloat("_SeaFoamTimeScale", _foamTime0);
         m.SetFloat("_SeaFoamScale", _foamScale0);
+        _seaFine = false;
         m.SetColor("_ShallowColor", _shallow0); m.SetColor("_DeepColor", _deep0);
         _seaSaved = false;
         _seaApplied = -1f;
