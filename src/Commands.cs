@@ -168,7 +168,7 @@ internal static class Commands
                         break;
                     case "twister": Twister.Test(View.Focus, a.Length > 0 && a[0] == "sea", a.Length > 0 && a[a.Length - 1] == "still"); break;
                     case "tw": Plugin.L.LogInfo(Twister.Describe()); break;
-                    case "twmurk": Twister.NoMurk = a.Length > 0 && a[0] == "0"; break;
+                    case "twpin": if (a.Length > 0 && a[0] == "house") Twister.PinToHouse(View.Focus); else Twister.PinTo(View.Focus); break;
                     case "cell":
                         // cell [thunder|shower] [life seconds] [strikes] [age]: a storm over the view from its first moment.
                         Thunder.Test(View.Focus, a.Length == 0 || a[0] != "shower", a.Length > 1 ? float.Parse(a[1], Inv) : 120f,
@@ -503,23 +503,30 @@ internal static class Commands
         _glass.Clear();
         var at = View.Focus;
         Ground.Height(at, out float gy, out _);
-        var mats = new System.Collections.Generic.List<Material>();
-        mats.Add(Water.Glass());
-        var unlit = Shader.Find("HDRP/Unlit");
-        if (unlit != null) { var u = new Material(unlit); Water.Transparent(u); u.SetColor("_UnlitColor", new Color(0.8f, 0.9f, 1f, 0.35f)); mats.Add(u); }
-        foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
-            if (m != null && m.name == "Silhouette Object") { mats.Add(new Material(m)); break; }
-        for (int i = 0; i < mats.Count; i++)
+        // The legacy particle shader the game keeps for its ripples: see-through in HDRP if its unlit pass is drawn.
+        var sh = Shader.Find("Legacy Shaders/Particles/Alpha Blended Premultiply");
+        if (sh == null) { Plugin.L.LogInfo("Glass test: no legacy particle shader."); return; }
+        float[] alphas = { 0.25f, 0.5f, 0.8f };
+        for (int i = 0; i < alphas.Length; i++)
         {
             var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
             Object.Destroy(go.GetComponent<Collider>());
             go.name = "dice-weather-glass-" + i;
             go.transform.position = new Vector3(at.x - 3f + i * 3f, gy + 1.5f, at.z);
             go.transform.localScale = new Vector3(1.6f, 2.4f, 1.6f);
-            go.GetComponent<MeshRenderer>().sharedMaterial = mats[i];
+            var mf = go.GetComponent<MeshFilter>();
+            var mesh = Object.Instantiate(mf.sharedMesh);
+            var cols = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Color>(mesh.vertexCount);
+            float al = alphas[i];
+            for (int k = 0; k < cols.Length; k++) cols[k] = new Color(0.85f * al, 0.88f * al, 0.95f * al, al);
+            mesh.colors = cols;
+            mf.sharedMesh = mesh;
+            var m = new Material(sh);
+            m.SetTexture("_MainTex", Bits.White());
+            go.GetComponent<MeshRenderer>().sharedMaterial = m;
             _glass.Add(go);
         }
-        Plugin.L.LogInfo($"Glass test: {mats.Count} cards at {at}: {string.Join(", ", mats.Select(m => m.shader.name + " q" + m.renderQueue))}.");
+        Plugin.L.LogInfo($"Glass test: legacy particle cubes at {at}, queue {new Material(sh).renderQueue}, passes {new Material(sh).passCount}.");
     }
 
     static string Where(Transform t)

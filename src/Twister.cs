@@ -3,18 +3,18 @@ using System.Collections.Generic;
 using DiceKingdoms.Interface;
 using UnityEngine;
 using UnityEngine.Rendering;
-using UnityEngine.Rendering.HighDefinition;
 using Object = UnityEngine.Object;
 
 namespace Weather;
 
-// A strong storm may drop a tornado onto the land or a waterspout onto the sea, right under itself. It is one funnel of
-// cloud from the ground up: it comes down out of a slowly wheeling collar of cloud, thin at the foot and opening into
-// the collar like a trumpet, bowing and turning, banded with the spiral of its spin. From high up, where the game draws
-// the storm's cloud, the funnel reaches all the way up into it. It stands in its own murk of dust (or spray, or snow),
-// small lightning flickers in it, the debris it lifts is of the ground it crosses, and it leaves a track behind: torn
-// turf and litter on the land, a wake of foam on the sea. It wanders with its storm for half a minute to a minute and
-// ropes out. Nothing is harmed.
+// A strong storm may drop a tornado onto the land or a waterspout onto the sea, right under itself. It forms as real
+// ones do: a funnel of cloud lowers out of a slowly wheeling collar, its tip thin and see-through, while a whirl of dust
+// (or spray) rises off the ground under it; when they meet it is one funnel, thin at the foot and opening into the
+// collar like a trumpet, bowing and turning, banded with the spiral of its spin, see-through at both ends. From high
+// up, where the game draws the storm's cloud, the funnel reaches all the way up into it. Small lightning flickers in
+// it, the debris it lifts is of the ground it crosses, and it leaves a track of pale flecks behind it. It wanders with
+// its storm for half a minute to a minute, through woods but round buildings, and at its end lifts off the ground and
+// draws back up into the cloud. Nothing is harmed.
 internal static class Twister
 {
     public static bool Active { get; private set; }
@@ -24,7 +24,8 @@ internal static class Twister
     public static float Life01 { get; private set; }
     static bool _sea, _snow;
     static float _start, _life = 35f, _carry, _skirt, _track, _nextZap, _phase, _height = 13f;
-    static Vector3 _offset, _lastTrack;
+    static float _tip = 1f, _whirl, _joined;       // how far down the funnel has come, the dust whirl under it, joined
+    static Vector3 _offset, _lastTrack, _dodge;
     static Cell _cell;
     static readonly System.Random R = new();
     public static string Info = "";
@@ -38,19 +39,50 @@ internal static class Twister
     static readonly UnityEngine.Vector3[] FunnelN = new UnityEngine.Vector3[Sides * (Rings - 1) * 4];
     static readonly Vector3[] Centres = new Vector3[Rings];
     static readonly float[] Radii = new float[Rings];
+    static readonly float[] Alphas = new float[Rings];
+    static Tube _tube;
     static float _bottomY, _topY;
     static Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<UnityEngine.Vector3> _gv, _gn;
 
-    // The collar of cloud it hangs from, and the murk.
+    // The collar of cloud it hangs from.
     static GameObject _collarGo;
+    static bool _collarPaper;
     static readonly List<(Transform T, float Angle, float Radius, float Height, float Size)> Collar = new();
-    static LocalVolumetricFog _dust, _sleeve;
 
     static float Rnd => (float)R.NextDouble();
 
     static Vector3? _pin;
+    public static void PinTo(Vector3 at) { if (Active) _pin = new Vector3(at.x, 0f, at.z); }
+
+    // Test: pin it right onto the building nearest this point.
+    public static void PinToHouse(Vector3 near)
+    {
+        if (!Active || Houses.Count == 0) return;
+        var best = Houses[0];
+        foreach (var h in Houses) if ((h.At - near).sqrMagnitude < (best.At - near).sqrMagnitude) best = h;
+        _pin = new Vector3(best.At.x, 0f, best.At.z);
+        _dodge = Vector3.zero;
+        Plugin.L.LogInfo($"Twister pinned onto a building at {best.At.x:0.0},{best.At.z:0.0} (reach {best.R:0.00}, keeps {Clearance:0.00} off).");
+    }
+
+    static string Nearest()
+    {
+        float gap = float.MaxValue;
+        foreach (var (at, r) in Houses) gap = Mathf.Min(gap, (new Vector3(Base.x - at.x, 0f, Base.z - at.z)).magnitude - r);
+        return Houses.Count > 0 ? $"{gap:0.00} from the nearest building's edge" : "no buildings";
+    }
     public static void Test(Vector3 at, bool sea, bool still = false)
     {
+        // Over the sea: the nearest open water.
+        if (sea)
+            for (int ring = 0, done = 0; ring <= 30 && done == 0; ring += 2)
+                for (int i = 0; i < 16; i++)
+                {
+                    float a = i / 16f * Mathf.PI * 2f;
+                    var q = at + new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * ring;
+                    Ground.Height(q, out float gy, out _);
+                    if (gy <= Ground.WaterLevel + 0.01f) { at = q + new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * 3f; done = 1; break; }
+                }
         _pin = still ? at : null;
         // A grown storm right here, which drops its twister a second later.
         Thunder.Test(at, true, 150f, 3, 45f, true);
@@ -60,6 +92,11 @@ internal static class Twister
     {
         Clear();
         _cell = cell;
+        _nextHouses = 0f;
+        FindHouses(Time.time);
+        at = Free(at);
+        if (_pin.HasValue) _pin = new Vector3(at.x, 0f, at.z);
+        _dodge = Vector3.zero;
         Ground.Height(at, out float gy, out var grid);
         _sea = gy <= Ground.WaterLevel + 0.01f;
         _snow = grid != null && Ground.IsSnow(grid);
@@ -71,7 +108,8 @@ internal static class Twister
         _phase = Rnd * 10f;
         _height = 13f;
         Active = true;
-        Info = "one funnel";
+        _tip = 1f; _whirl = 0f; _joined = 0f;
+        Info = Tube.Available ? "one funnel, see-through" : "one funnel";
         Plugin.L.LogInfo($"A {(_sea ? "waterspout" : "tornado")} at {Base.x:0},{Base.z:0} for {life:0} s.");
     }
 
@@ -98,21 +136,30 @@ internal static class Twister
         var vel = _cell != null ? _cell.Vel : Wind.Dir * 0.4f;
         var side = new Vector3(-vel.z, 0f, vel.x).normalized;
         _offset += side * (Mathf.Sin(age * 0.35f + _phase) * 0.5f * dt) + vel.normalized * (Mathf.Sin(age * 0.21f) * 0.25f * dt);
-        var p = _pin ?? cellNow + _offset;
+        // It keeps off buildings: going through one looks wrong. Woods it may cross.
+        FindHouses(t);
+        var p = (_pin ?? cellNow + _offset) + _dodge;
+        _dodge += Dodge(p, dt);
+        p = (_pin ?? cellNow + _offset) + _dodge;
         Ground.Height(p, out float gy, out var grid);
         bool sea = gy <= Ground.WaterLevel + 0.01f;
         _snow = grid != null && Ground.IsSnow(grid);
         Base = new Vector3(p.x, Mathf.Lerp(Base.y, gy, dt * 3f), p.z);
-        // Comes down out of its collar, holds, ropes out.
+        // The funnel lowers from its collar while dust whirls up under it; they meet; at the end it lifts off the ground
+        // and draws back up into the cloud, the dust settling.
         float life = Mathf.Clamp01(age / 5f) * Mathf.Clamp01((_life - age + 4f) / 6f);
-        Life01 = Mathf.Clamp01(age / 4f) * Mathf.Clamp01((_life - age) / 5f);
+        float lower = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(age / 9f)), lift = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((_life - age + 4f) / 6f));
+        _tip = Mathf.Max(Mathf.Lerp(1.02f, -0.3f, lower), Mathf.Lerp(1.02f, -0.3f, lift));
+        _whirl = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((age - 1f) / 4f)) * Mathf.Clamp01((_life - age + 2f) / 4f);
+        float whirlTop = (0.7f + 1.6f * _whirl) / Mathf.Max(4f, _height);
+        _joined = Mathf.Clamp01((whirlTop + 0.05f - _tip) / 0.2f);
+        Life01 = Mathf.Max(0.35f * _whirl, _joined) * Mathf.Clamp01((_life - age + 1f) / 5f);
         Width = 0.5f + Life01 * 0.6f;
         Top = Mathf.Min(10f, _height * 0.8f);
         Plugin.Try("twister funnel", () => Funnel(t, dt, life, cellNow, sea));
         Plugin.Try("twister collar", () => CollarCloud(t, life));
-        Plugin.Try("twister murk", () => Murk(Life01, sea));
         bool touching = Life01 > 0.15f;
-        if (touching) Track(sea);
+        if (touching && _joined > 0.3f) Track(sea);
         if (age > _life || !View.Visible(Base + Vector3.up * 6f, 14f)) return;
         // Small lightning inside the funnel.
         if (Plugin.Lightning.Value && Life01 > 0.5f && t > _nextZap)
@@ -148,7 +195,7 @@ internal static class Twister
         }
     }
 
-    // What it leaves behind on its way: torn turf and litter (or trampled snow) on the land, a wake of foam on the sea.
+    // What it leaves behind on its way: a trail of pale flecks, on the land as on the sea.
     static void Track(bool sea)
     {
         var d = Base - _lastTrack; d.y = 0f;
@@ -161,17 +208,11 @@ internal static class Twister
         {
             float a = Rnd * Mathf.PI * 2f, r = Mathf.Sqrt(Rnd) * 0.9f * Width;
             var at = Base + new Vector3(Mathf.Cos(a) * r, 0f, Mathf.Sin(a) * r);
-            if (sea) Bits.Foam(new Vector3(at.x, Ground.WaterLevel + 0.02f, at.z), 0.08f + Rnd * 0.1f, 14f + Rnd * 8f);
-            else
-            {
-                Ground.Height(at, out float gy, out _);
-                if (gy <= Ground.WaterLevel + 0.01f) continue;
-                Bits.Litter(new Vector3(at.x, gy + 0.012f, at.z), Track(), 0.035f + Rnd * 0.05f, 25f + Rnd * 15f);
-            }
+            Ground.Height(at, out float gy, out _);
+            if (gy <= Ground.WaterLevel + 0.01f) Bits.Foam(new Vector3(at.x, Ground.WaterLevel + 0.02f, at.z), 0.08f + Rnd * 0.1f, 14f + Rnd * 8f);
+            else Bits.Foam(new Vector3(at.x, gy + 0.012f, at.z), 0.07f + Rnd * 0.09f, 18f + Rnd * 10f);
         }
     }
-
-    static byte Track() => _snow ? (R.Next(3) == 0 ? Cells.BrownDark : Cells.SnowShade) : R.Next(3) == 0 ? Cells.SummerDark : R.Next(2) == 0 ? Cells.BrownLight : Cells.BrownDark;
 
     static byte Debris(bool sea)
     {
@@ -181,7 +222,7 @@ internal static class Twister
     }
 
     // Pale like the game's own tornado; a touch of the dust it raises on the land.
-    static Color Tint(bool sea) => sea ? new Color(0.84f, 0.9f, 0.96f, 1f) : _snow ? new Color(0.88f, 0.9f, 0.93f, 1f) : new Color(0.74f, 0.74f, 0.75f, 1f);
+    static Color Tint(bool sea) => sea ? new Color(0.84f, 0.9f, 0.96f, 1f) : _snow ? new Color(0.88f, 0.9f, 0.93f, 1f) : new Color(0.76f, 0.73f, 0.68f, 1f);
 
     // ---- the funnel ----
 
@@ -199,7 +240,9 @@ internal static class Twister
             _funnelGo.AddComponent<MeshFilter>().sharedMesh = _funnel;
             var mr = _funnelGo.AddComponent<MeshRenderer>();
             mr.sharedMaterial = paper;
-            mr.shadowCastingMode = ShadowCastingMode.On;
+            // With the see-through tube to show it, this paper funnel only casts the shadow of its denser part.
+            mr.shadowCastingMode = Tube.Available ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On;
+            if (Tube.Available) _tube = new Tube("dice-weather-twister-mist", Sides, Rings);
             _block = new MaterialPropertyBlock();
             _block.SetTexture(Shader.PropertyToID("_ColorPalette"), Bits.White());
             int nv = FunnelV.Length;
@@ -228,9 +271,9 @@ internal static class Twister
         float cloudSeen = _cell != null && Plugin.Clouds.Value ? Thunder.Fade(camY, Thunder.CloudBase + 2f) : 0f;
         _height = Mathf.MoveTowards(_height, Mathf.Lerp(13f, Thunder.CloudBase - Base.y - 1f, cloudSeen), dt * 25f);
         float H = _height;
-        // Born from the top: the tip comes down to the ground; at its end it thins to a rope and lifts away.
+        // It always spans ground to collar; what shows of it is the part the tip has come down to, and the whirl of dust.
         float down = Mathf.SmoothStep(0f, 1f, life);
-        var bottom = Base + Vector3.up * (H * 0.8f * (1f - down));
+        var bottom = Base;
         var top = new Vector3(Mathf.Lerp(Base.x, cellNow.x, 0.3f), Base.y + H, Mathf.Lerp(Base.z, cellNow.z, 0.3f));
         var flat = top - Base; flat.y = 0f;
         if (flat.magnitude > H * 0.35f) top = Base + flat.normalized * (H * 0.35f) + Vector3.up * H;
@@ -240,8 +283,12 @@ internal static class Twister
         float bow = H * 0.07f * Mathf.Sin(t * 0.4f + _phase), bow2 = H * 0.035f * Mathf.Sin(t * 0.27f + _phase * 2f);
         float neck = (0.2f + 0.1f * Width) * Mathf.Lerp(0.3f, 1f, life);
         float crown = Mathf.Lerp(2.5f, 4.5f, cloudSeen) * Mathf.Lerp(0.45f, 1f, life);
-        float skirt = 0.35f * Width * down;
+        float skirt = 0.35f * Width * _joined;
         float spin = t * 2.6f;
+        // Its tip fades out over a couple of units and narrows to a point while it is still coming down; the whirl is a
+        // squat sleeve of dust wider than the foot; both ends of the joined funnel stay see-through.
+        float soft = 2.5f / H, whirlTop = (0.7f + 1.6f * _whirl) / H, whirlR = (0.55f + 0.35f * Width) * Mathf.Lerp(0.6f, 1f, _whirl);
+        float cover = sea ? 0.76f : 0.82f;
         for (int j = 0; j < Rings; j++)
         {
             float f = j / (float)(Rings - 1);
@@ -249,11 +296,26 @@ internal static class Twister
             // A funnel opening steadily from a thin foot into the collar; the foot flares out into the dust it raises,
             // and slow bulges climb it.
             float r = Mathf.Lerp(neck, crown, Mathf.Pow(f, 1.45f)) + skirt * Mathf.Pow(Mathf.Clamp01(1f - f / 0.05f), 2f);
+            r *= Mathf.Lerp(0.15f, 1f, Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((f - _tip) / (soft * 1.6f))));
+            float funnel = cover * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((f - _tip + soft * 0.3f) / soft));
+            float w = _whirl * (1f - Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((f - whirlTop * 0.35f) / (whirlTop * 0.65f))));
+            // The whirl opens upward like a bush of dust, thin enough to see through.
+            r = Mathf.Lerp(r, whirlR * (0.65f + 0.5f * Mathf.Clamp01(f / whirlTop)), w * (1f - 0.5f * _joined));
+            float a = Mathf.Max(funnel, 0.38f * w);
+            a *= Mathf.Lerp(0.4f, 1f, Mathf.Clamp01(f / 0.06f)) * (1f - 0.75f * Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((f - 0.86f) / 0.14f)));
+            Alphas[j] = a;
             Radii[j] = r * (1f + 0.07f * Mathf.Sin(f * 11f - t * 3.1f));
         }
         // The thread of its spin: a spiral ridge winding up it, like the game's own tornado, turning as it climbs.
         float bands = Mathf.Max(7f, H * 0.6f);
         _bottomY = bottom.y; _topY = top.y;
+        if (_tube != null && _tube.Go != null)
+        {
+            for (int j = 0; j < Rings; j++) { _tube.Centre[j] = Centres[j]; _tube.Radius[j] = Radii[j]; _tube.Alpha[j] = Alphas[j]; }
+            // Spray over dark water needs to be paler than dust over the land to show.
+            _tube.Build(sea ? Tint(true) * 1.45f : Tint(false), spin, (f, u) => Thread(f * bands + u - t * 1.7f), s1, s2);
+        }
+        // The paper funnel: the shadow of what is dense enough to cast one (or, without the tube, the funnel itself).
         int k = 0;
         for (int j = 0; j < Rings - 1; j++)
             for (int s = 0; s < Sides; s++)
@@ -261,14 +323,16 @@ internal static class Twister
                 float u0 = s / (float)Sides, u1 = (s + 1) / (float)Sides;
                 float f0 = j / (float)(Rings - 1), f1 = (j + 1) / (float)(Rings - 1);
                 float a0 = u0 * Mathf.PI * 2f + spin, a1 = u1 * Mathf.PI * 2f + spin;
-                float r00 = Radii[j] * Thread(f0 * bands + u0 - t * 1.7f), r01 = Radii[j] * Thread(f0 * bands + u1 - t * 1.7f);
-                float r10 = Radii[j + 1] * Thread(f1 * bands + u0 - t * 1.7f), r11 = Radii[j + 1] * Thread(f1 * bands + u1 - t * 1.7f);
+                float m0 = Alphas[j] > 0.45f ? 1f : 0f, m1 = Alphas[j + 1] > 0.45f ? 1f : 0f;
+                float r00 = m0 * Radii[j] * Thread(f0 * bands + u0 - t * 1.7f), r01 = m0 * Radii[j] * Thread(f0 * bands + u1 - t * 1.7f);
+                float r10 = m1 * Radii[j + 1] * Thread(f1 * bands + u0 - t * 1.7f), r11 = m1 * Radii[j + 1] * Thread(f1 * bands + u1 - t * 1.7f);
                 var p0 = Centres[j] + (s1 * Mathf.Cos(a0) + s2 * Mathf.Sin(a0)) * r00;
                 var p1 = Centres[j] + (s1 * Mathf.Cos(a1) + s2 * Mathf.Sin(a1)) * r01;
                 var p2 = Centres[j + 1] + (s1 * Mathf.Cos(a1) + s2 * Mathf.Sin(a1)) * r11;
                 var p3 = Centres[j + 1] + (s1 * Mathf.Cos(a0) + s2 * Mathf.Sin(a0)) * r10;
                 var n = Vector3.Cross(p1 - p0, p3 - p0).normalized;
                 if (Vector3.Dot(n, p0 - Centres[j]) < 0f) n = -n;
+                if (n.sqrMagnitude < 0.5f) n = Vector3.up;
                 FunnelV[k] = p0; FunnelV[k + 1] = p1; FunnelV[k + 2] = p2; FunnelV[k + 3] = p3;
                 FunnelN[k] = FunnelN[k + 1] = FunnelN[k + 2] = FunnelN[k + 3] = n;
                 k += 4;
@@ -300,7 +364,10 @@ internal static class Twister
         {
             _collarGo = new GameObject("dice-weather-twister-collar");
             Object.DontDestroyOnLoad(_collarGo);
-            var paper = Ground.Paper();
+            // Of the storm's own cloud, so the collar is a piece of it (and lights up with its lightning).
+            var cloud = _cell != null ? Thunder.CloudMaterial(_cell) : null;
+            _collarPaper = cloud == null;
+            var mat = cloud ?? Ground.Paper();
             for (int i = 0; i < 12; i++)
             {
                 var go = new GameObject("puff");
@@ -308,13 +375,12 @@ internal static class Twister
                 go.layer = Ground.Layer();
                 go.AddComponent<MeshFilter>().sharedMesh = Thunder.PuffMesh;
                 var mr = go.AddComponent<MeshRenderer>();
-                mr.sharedMaterial = paper;
+                mr.sharedMaterial = mat;
                 mr.shadowCastingMode = ShadowCastingMode.On;
                 Collar.Add((go.transform, i / 12f * Mathf.PI * 2f + Rnd * 0.4f, 0.6f + Rnd * 0.5f, -0.25f + Rnd * 0.5f, 0.55f + Rnd * 0.45f));
             }
         }
-        // The same paper and colour as the funnel, so it reads as one thing.
-        foreach (var (tr, _, _, _, _) in Collar) tr.GetComponent<MeshRenderer>().SetPropertyBlock(_block);
+        if (_collarPaper) foreach (var (tr, _, _, _, _) in Collar) tr.GetComponent<MeshRenderer>().SetPropertyBlock(_block);
         float crown = Radii[Rings - 1];
         _collarGo.transform.position = Centres[Rings - 1];
         float turn = t * 0.5f;
@@ -329,53 +395,80 @@ internal static class Twister
         }
     }
 
-    // ---- the murk: dust or spray around its foot, a misty sleeve up the funnel ----
+    public static string Describe() => Active ? $"twister at {Base.x:0.0},{Base.z:0.0} height {_height:0.0}, tip {_tip:0.00} whirl {_whirl:0.00} joined {_joined:0.00}, neck {Radii[0]:0.00} crown {Radii[Rings - 1]:0.00}, life {Life01:0.00}, dodge {_dodge.x:0.0},{_dodge.z:0.0}, {Nearest()}, tube {(_tube != null && _tube.Go != null ? "on" : "off")}" : "no twister";
 
-    static LocalVolumetricFog Volume(string name)
+    // ---- keeping off buildings ----
+
+    static readonly List<(Vector3 At, float R)> Houses = new();
+    static readonly Dictionary<int, float> HouseRadius = new();
+    static float _nextHouses;
+
+    static void FindHouses(float t)
     {
-        var go = new GameObject(name);
-        go.SetActive(false);
-        Object.DontDestroyOnLoad(go);
-        var f = go.AddComponent<LocalVolumetricFog>();
-        var p = f.parameters;
-        p.volumeMask = null;
-        p.invertFade = false;
-        p.distanceFadeStart = 9000f;
-        p.distanceFadeEnd = 10000f;
-        p.meanFreePath = 9999f;
-        f.parameters = p;
-        return f;
+        if (t < _nextHouses) return;
+        _nextHouses = t + 1f;
+        Houses.Clear();
+        foreach (var bv in Object.FindObjectsOfType<DiceKingdoms.Game.BuildingVisual>())
+        {
+            if (bv == null || !bv.isActiveAndEnabled) continue;
+            var at = (Vector3)bv.transform.position;
+            int id = bv.GetInstanceID();
+            if (!HouseRadius.TryGetValue(id, out float r))
+            {
+                // How far it reaches from its middle, from its meshes (not its fire and smoke).
+                r = 0.5f;
+                bool any = false;
+                Bounds b = default;
+                foreach (var mr in bv.GetComponentsInChildren<MeshRenderer>())
+                {
+                    if (mr == null) continue;
+                    if (!any) { b = mr.bounds; any = true; } else b.Encapsulate(mr.bounds);
+                }
+                if (any) r = Mathf.Clamp(Mathf.Max(Mathf.Max(b.max.x - at.x, at.x - b.min.x), Mathf.Max(b.max.z - at.z, at.z - b.min.z)), 0.4f, 3f);
+                HouseRadius[id] = r;
+            }
+            Houses.Add((at, r));
+        }
     }
 
-    public static bool NoMurk;
-    static void Murk(float life, bool sea)
+    // How far its foot, dust and all, keeps from a building's edge.
+    static float Clearance => 0.9f + 0.4f * Width;
+
+    // Out of any building's clearance at once; in a band just outside it, a gentle shove so it curves round.
+    static Vector3 Dodge(Vector3 p, float dt)
     {
-        if (!Haze.VolumetricsOn) return;
-        if (NoMurk) { if (_dust != null) _dust.gameObject.SetActive(false); if (_sleeve != null) _sleeve.gameObject.SetActive(false); return; }
-        _dust ??= Volume("dice-weather-twister-dust");
-        _sleeve ??= Volume("dice-weather-twister-sleeve");
-        var colour = sea ? new Color(0.88f, 0.92f, 0.96f) : _snow ? new Color(0.92f, 0.94f, 0.97f) : new Color(0.64f, 0.55f, 0.45f);
-        var p = _dust.parameters;
-        p.albedo = colour;
-        p.size = new Vector3(9f, 7f, 9f);
-        p.positiveFade = new Vector3(0.45f, 0.6f, 0.45f);
-        p.negativeFade = new Vector3(0.45f, 0.05f, 0.45f);
-        p.meanFreePath = 1f / Mathf.Lerp(1f / 300f, 1f / 10f, life);
-        _dust.parameters = p;
-        _dust.transform.position = Base + Vector3.up * 3f;
-        if (!_dust.gameObject.activeSelf) _dust.gameObject.SetActive(true);
-        var q = _sleeve.parameters;
-        q.albedo = sea ? new Color(0.82f, 0.87f, 0.93f) : new Color(0.7f, 0.7f, 0.72f);
-        q.size = new Vector3(6f, 30f, 6f);
-        q.positiveFade = new Vector3(0.5f, 0.4f, 0.5f);
-        q.negativeFade = new Vector3(0.5f, 0.1f, 0.5f);
-        q.meanFreePath = 1f / Mathf.Lerp(1f / 400f, 1f / 45f, life);
-        _sleeve.parameters = q;
-        _sleeve.transform.position = CentreAt(Mathf.Min(15f, _height * 0.5f));
-        if (!_sleeve.gameObject.activeSelf) _sleeve.gameObject.SetActive(true);
+        var push = Vector3.zero;
+        float foot = Clearance;
+        foreach (var (at, r) in Houses)
+        {
+            float dx = p.x - at.x, dz = p.z - at.z, d = Mathf.Sqrt(dx * dx + dz * dz), c = r + foot;
+            if (d >= c + 1.5f) continue;
+            var dir = d > 0.001f ? new Vector3(dx / d, 0f, dz / d) : new Vector3(1f, 0f, 0f);
+            float over = c - d;
+            push += dir * (over > 0f ? over * Mathf.Min(1f, dt * 6f) : (1.5f + over) / 1.5f * 0.8f * dt);
+        }
+        return push;
     }
 
-    public static string Describe() => Active ? $"twister at {Base.x:0.0},{Base.z:0.0} height {_height:0.0} from {_bottomY:0.0} to {_topY:0.0}, neck {Radii[0]:0.00} crown {Radii[Rings - 1]:0.00}, life {Life01:0.00}, top centre {Centres[Rings - 1].x:0.0},{Centres[Rings - 1].z:0.0}" : "no twister";
+    // A spot near this one clear of buildings, to come down on.
+    static Vector3 Free(Vector3 at)
+    {
+        bool Clear(Vector3 q)
+        {
+            foreach (var (h, r) in Houses)
+                if ((new Vector3(q.x - h.x, 0f, q.z - h.z)).magnitude < r + Clearance + 0.5f) return false;
+            return true;
+        }
+        if (Clear(at)) return at;
+        for (int ring = 1; ring <= 10; ring++)
+            for (int i = 0; i < 12; i++)
+            {
+                float a = (i + ring * 0.37f) / 12f * Mathf.PI * 2f;
+                var q = at + new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * ring;
+                if (Clear(q)) return q;
+            }
+        return at;
+    }
 
     // ---- for other mods ----
 
@@ -401,13 +494,13 @@ internal static class Twister
         _cell = null;
         if (_funnelGo != null) Object.Destroy(_funnelGo);
         if (_funnel != null) Object.Destroy(_funnel);
+        _tube?.Destroy();
+        _tube = null;
+        _dodge = Vector3.zero;
         _funnelGo = null; _funnel = null;
         if (_collarGo != null) Object.Destroy(_collarGo);
         _collarGo = null;
         Collar.Clear();
-        if (_dust != null) Object.Destroy(_dust.gameObject);
-        if (_sleeve != null) Object.Destroy(_sleeve.gameObject);
-        _dust = null; _sleeve = null;
         Api.State[0] = 0f;
     }
 }

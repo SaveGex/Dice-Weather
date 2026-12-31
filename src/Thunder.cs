@@ -64,7 +64,7 @@ internal static class Thunder
     public const float CloudBase = 60f;
     public static float DarkHere { get; private set; }
     public static float RainHere { get; private set; }
-    public static bool NeedVolumetrics => _shafts > 0 || Twister.Active;
+    public static bool NeedVolumetrics => _shafts > 0;
     static int _shafts, _ids;
     static Mesh _puffMesh;
     static Material _cloudSrc, _waterSrc;
