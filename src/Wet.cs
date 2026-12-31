@@ -963,9 +963,12 @@ internal static class Wet
         // The puddles drawn in the ground's own material (see MakeLook): the same palette, darkened as wet ground is.
         s.PaperBlock ??= new MaterialPropertyBlock();
         r.GetPropertyBlock(s.PaperBlock);
-        var tintNow = s.PaperBlock.isEmpty ? Color.white : s.PaperBlock.GetColor(TintId);
-        if (tintNow.r + tintNow.g + tintNow.b < 0.01f) tintNow = Color.white;
-        s.PaperBlock.SetColor(TintId, new Color(tintNow.r * WetEdge, tintNow.g * WetEdge, tintNow.b * WetEdge, 1f));
+        // The paper shader blends the ground's colour toward _ColorTint by its alpha (a tint of white turns it white):
+        // wet ground is the same colour darker, i.e. blended toward black, on top of whatever tint the game has on it.
+        var tintNow = s.PaperBlock.isEmpty ? new Color(0f, 0f, 0f, 0f) : s.PaperBlock.GetColor(TintId);
+        float aNow = Mathf.Clamp01(tintNow.a), aWet = 1f - WetEdge * (1f - aNow);
+        float keep = aWet > 1e-4f ? WetEdge * aNow / aWet : 0f;
+        s.PaperBlock.SetColor(TintId, new Color(tintNow.r * keep, tintNow.g * keep, tintNow.b * keep, aWet));
         if (s.PaperMat == null || s.PaperMat.Pointer != r.sharedMaterial.Pointer) { s.PaperMat = r.sharedMaterial; _papersDirty = true; }
         _blocksDirty = true;
         _block ??= new MaterialPropertyBlock();
@@ -1063,10 +1066,10 @@ internal static class Wet
         return new Color(a.r + (b.r - a.r) * RowMix, a.g + (b.g - a.g) * RowMix, a.b + (b.b - a.b) * RowMix, 1f);
     }
 
-    public static float WetEdge = 0.55f, WetDeep = 0.28f, RowMix = 0.5f;
+    public static float WetEdge = 0.5f, WetDeep = 0.28f, RowMix = 0.5f;
     public static void Retint() { _tintDirty = true; foreach (var s in Isles) s.NextPalette = 0f; }
 
-    public static float SkyCover = 1f, SkyBoost = 2.2f, DeepDark = 0.5f, Glint = 1.2f;
+    public static float SkyCover = 1f, SkyBoost = 1.6f, DeepDark = 0.5f, Glint = 1.2f;
 
     // How much sun the tile under a puddle piece gets.
     static float SunAt(int p)
