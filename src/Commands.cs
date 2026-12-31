@@ -213,6 +213,16 @@ internal static class Commands
                     case "storms": Thunder.Clear(); break;
                     case "lamps": if (a.Length > 0) Night.Lumens = float.Parse(a[0], Inv); break;
                     case "night": Plugin.L.LogInfo(Night.Describe()); break;
+                    case "budget":
+                    {
+                        // budget [N [REACH]]: how many window lights may be on at once, and how far they reach against
+                        // their first sizes (test); HDRP's own limits on lights.
+                        if (a.Length > 0) Night.Budget = int.Parse(a[0], Inv);
+                        if (a.Length > 1) { Night.Reach = float.Parse(a[1], Inv); Night.Rescan(); }
+                        var ll = UnityEngine.Rendering.HighDefinition.HDRenderPipeline.currentAsset.currentPlatformRenderPipelineSettings.lightLoopSettings;
+                        Plugin.L.LogInfo($"Window light budget {Night.Budget}, reach {Night.Reach}; HDRP: punctual lights on screen {ll.maxPunctualLightsOnScreen}, per cluster cell {ll.maxLightsPerClusterCell}. {Night.Describe()}");
+                        break;
+                    }
                     case "fire": Plugin.L.LogInfo(Fires.Test(a.Length > 0 ? float.Parse(a[0], Inv) : 0.25f)); break;
                     case "fires": Plugin.L.LogInfo(Fires.Describe()); break;
                     case "firelm": if (a.Length > 0) Fires.Lumens = float.Parse(a[0], Inv); break;
