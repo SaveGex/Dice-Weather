@@ -28,10 +28,13 @@ internal static class Night
     static float _appliedGlow = -1f;
     static readonly int EmissionFactor = Shader.PropertyToID("_EmissionFactor");
     static readonly int EmissionPalette = Shader.PropertyToID("_EmissionPalette");
+    static readonly int EmissionTint = Shader.PropertyToID("_EmissionTint");
 
     // ---- windows ----
-    struct Win { public Vector3 Pos, Normal; public float Size; public bool Lamp; }
-    struct Spot { public Vector3 Pos, Normal; public float Size; public long Key; public bool Lamp; }
+    struct Win { public Vector3 Pos, Normal; public float Size, Open; public bool Lamp; }
+    // R: the building part whose windows these are; its own glow (the game dims it on a sick, hungry or burnt
+    // building, and hides it on a ruined one) is what the light follows.
+    struct Spot { public Vector3 Pos, Normal; public float Size, Open, Base; public long Key; public bool Lamp; public Renderer R; }
     static readonly Dictionary<int, Win[]> ByMesh = new();          // per model (mesh id, emission palette id)
     static readonly Dictionary<int, bool[]> Glowing = new();        // per emission palette: which of the 64 cells glow
     static readonly List<Spot> Spots = new();
@@ -44,11 +47,14 @@ internal static class Night
         public GameObject Go;
         public Light L;
         public HDAdditionalLightData Hd;
-        public long Key = -1;
-        public float Fade, Size, Phase;
+        public long Key = NoKey;
+        public float Fade, Size, Phase, Glow = 1f;
         public bool Want, Shadow, Point;
     }
     const int MaxLamps = 56, MaxShadows = 8;
+    // Window keys come from instance ids, which are negative for anything made while the game runs (every building put
+    // down): "no window" has to be a value no key can take, not any negative one.
+    const long NoKey = long.MinValue;
     static readonly List<Lamp> Lamps = new();
     static Texture2D _cookie;
 
@@ -88,10 +94,9 @@ internal static class Night
             bool on = lamp.Fade > 0.001f;
             if (lamp.Go.activeSelf != on) lamp.Go.SetActive(on);
             if (!on) continue;
-            // A gentle flicker, like a hearth inside.
-            float flicker = lamp.Point ? 0.78f + 0.22f * Mathf.Sin(t * 8.3f + lamp.Phase) * Mathf.Sin(t * 5.1f + lamp.Phase * 2f)
-                : 0.9f + 0.1f * Mathf.Sin(t * 2.3f + lamp.Phase) * Mathf.Sin(t * 3.7f + lamp.Phase * 2f);
-            lamp.Hd.intensity = Lumens * Level * lamp.Size * flicker * lamp.Fade;
+            // A torch flickers; a window's light is steady.
+            float flicker = lamp.Point ? 0.8f + 0.2f * Mathf.Sin(t * 8.3f + lamp.Phase) * Mathf.Sin(t * 5.1f + lamp.Phase * 2f) : 1f;
+            lamp.Hd.intensity = Lumens * Level * lamp.Size * lamp.Glow * flicker * lamp.Fade;
         }
         if (t > _nextLanterns) { _nextLanterns = t + 1f; Plugin.Try("lanterns", Lanterns_); }
         foreach (var l in Lanterns.Values)
@@ -130,11 +135,15 @@ internal static class Night
                 var tr = r.transform;
                 float scale = Mathf.Abs(tr.lossyScale.x);
                 long id = r.GetInstanceID();
+                // A building put down mirrored has a negative scale: a normal goes through the inverse transpose, or
+                // its light would face back into the house.
+                var toWorldN = tr.worldToLocalMatrix.transpose;
+                float baseGlow = BaseGlow(r);
                 for (int i = 0; i < wins.Length; i++)
                 {
                     var w = wins[i];
-                    Vector3 n = tr.TransformDirection(w.Normal);
-                    Spots.Add(new Spot { Pos = tr.TransformPoint(w.Pos), Normal = n.normalized, Size = w.Size * scale, Key = id * 64 + i, Lamp = w.Lamp });
+                    Vector3 n = toWorldN.MultiplyVector(w.Normal);
+                    Spots.Add(new Spot { Pos = tr.TransformPoint(w.Pos), Normal = n.normalized, Size = w.Size * scale, Open = w.Open, Base = baseGlow, Key = id * 64 + i, Lamp = w.Lamp, R = r });
                 }
             }
         }
@@ -177,9 +186,9 @@ internal static class Night
             foreach (var item in line.Substring(eq + 1).Split(';'))
             {
                 var f = item.Substring(1).Split(',');
-                if (f.Length != 7) continue;
+                if (f.Length < 7) continue;
                 float F(int i) => float.Parse(f[i], System.Globalization.CultureInfo.InvariantCulture);
-                list.Add(new Win { Lamp = item[0] == 'l', Pos = new Vector3(F(0), F(1), F(2)), Normal = new Vector3(F(3), F(4), F(5)), Size = F(6) });
+                list.Add(new Win { Lamp = item[0] == 'l', Pos = new Vector3(F(0), F(1), F(2)), Normal = new Vector3(F(3), F(4), F(5)), Size = F(6), Open = f.Length > 7 ? F(7) : 1f });
             }
             _table[line.Substring(0, eq).Trim()] = list.ToArray();
         }
@@ -296,7 +305,38 @@ internal static class Night
 
     // ---- lights at the windows in view ----
 
+    static float Brightest(Color c) => Mathf.Max(c.r, Mathf.Max(c.g, c.b));
+
+    // The game's paper shader blends the emission toward _EmissionTint by its alpha: a healthy house has (0,0,0,0),
+    // its glow as painted; a sick one (0,0,0,1), its windows dark.
+    static float Tinted(Color c) => Mathf.Lerp(1f, Brightest(c), Mathf.Clamp01(c.a));
+
+    // How bright the part's windows are as the game made them: the tint of its own base material.
+    static float BaseGlow(Renderer r)
+    {
+        try
+        {
+            var cpo = r.GetComponent<ColoredPaperOverrides>();
+            var bases = cpo != null ? cpo.baseMaterials : null;
+            if (bases != null && bases.Length > 0 && bases[0] != null && bases[0].HasProperty(EmissionTint)) return Mathf.Max(0.05f, Tinted(bases[0].GetColor(EmissionTint)));
+        }
+        catch (Exception) { }
+        return 1f;
+    }
+
+    // How bright the windows are now against that: 0 for a ruin, dim for a sick or burnt house.
+    static float GlowNow(in Spot s)
+    {
+        var r = s.R;
+        if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) return 0f;
+        var m = r.sharedMaterial;
+        if (m == null || !m.HasProperty(EmissionTint)) return 1f;
+        return Mathf.Clamp(Tinted(m.GetColor(EmissionTint)) / s.Base, 0f, 1.2f);
+    }
+
     static readonly List<(float D, int I)> Order = new();
+    static readonly Dictionary<long, float> GlowOf = new();
+    static int _inView, _dim;
     static readonly Dictionary<long, int> Chosen = new();
 
     static void Pick()
@@ -305,19 +345,29 @@ internal static class Night
         if (cam == null) return;
         Vector3 camPos = cam.transform.position;
         Order.Clear();
+        GlowOf.Clear();
+        _inView = _dim = 0;
         for (int i = 0; i < Spots.Count; i++)
         {
             var s = Spots[i];
             // Facing away from the camera still lights the ground in view; only what is off the screen is left out.
             Vector3 vp = cam.WorldToViewportPoint(s.Pos);
             if (vp.z <= 0f || vp.x < -0.12f || vp.x > 1.12f || vp.y < -0.12f || vp.y > 1.12f) continue;
+            _inView++;
+            float glow = GlowNow(s);
+            if (glow < 0.06f) { _dim++; continue; }
+            GlowOf[s.Key] = glow;
             Order.Add(((s.Pos - camPos).sqrMagnitude, i));
         }
         Order.Sort((a, b) => a.D.CompareTo(b.D));
         Chosen.Clear();
         for (int k = 0; k < Order.Count && k < MaxLamps; k++) Chosen[Spots[Order[k].I].Key] = k;
         // Lights already on a chosen window stay there; the rest go out and are given to new windows.
-        foreach (var lamp in Lamps) lamp.Want = lamp.Key >= 0 && Chosen.ContainsKey(lamp.Key);
+        foreach (var lamp in Lamps)
+        {
+            lamp.Want = lamp.Key != NoKey && Chosen.ContainsKey(lamp.Key);
+            if (lamp.Want && GlowOf.TryGetValue(lamp.Key, out var g)) lamp.Glow = g;
+        }
         foreach (var lamp in Lamps) if (lamp.Want) Chosen.Remove(lamp.Key);
         foreach (var pair in Chosen)
         {
@@ -333,6 +383,7 @@ internal static class Night
             Aim(free, s);
             free.Key = s.Key;
             free.Want = true;
+            free.Glow = GlowOf.TryGetValue(s.Key, out var g0) ? g0 : 1f;
         }
         // Real shadows for the nearest few lit windows only.
         Nearest.Clear();
@@ -379,7 +430,8 @@ internal static class Night
         var dir = (flat * 0.77f + Vector3.down * 0.64f).normalized;        // about 40 degrees down
         lamp.Go.transform.position = s.Pos + flat * 0.04f;
         lamp.Go.transform.rotation = UnityEngine.Quaternion.LookRotation(dir, Vector3.up);
-        lamp.Size = Mathf.Clamp(s.Size * s.Size * 6f + 0.25f, 0.3f, 1.6f);
+        // A window partly shut in by its own building (the table knows how much) sends less light out.
+        lamp.Size = Mathf.Clamp(s.Size * s.Size * 6f + 0.25f, 0.3f, 1.6f) * (0.35f + 0.65f * s.Open);
         lamp.Hd.range = Mathf.Clamp(1.4f + s.Size * 6f, 1.6f, 4.5f);
         lamp.Hd.aspectRatio = 1f;
     }
@@ -536,12 +588,56 @@ internal static class Night
 
     // ---- test ----
 
+    // Test: the game's own tint (sick, hungry, burnt, dead) on the building nearest the view, and what its windows show.
+    public static string TestTint(string kind)
+    {
+        DiceKingdoms.Game.BuildingVisual best = null;
+        float bd = float.MaxValue;
+        foreach (var bv in Object.FindObjectsOfType<DiceKingdoms.Game.BuildingVisual>())
+        {
+            if (bv == null || !bv.gameObject.activeInHierarchy) continue;
+            Vector3 d = (Vector3)bv.transform.position - View.Focus; d.y = 0f;
+            if (d.sqrMagnitude < bd) { bd = d.sqrMagnitude; best = bv; }
+        }
+        if (best == null) return "no building";
+        if (kind == "far")
+        {
+            // the second nearest instead, untouched
+            float b2 = float.MaxValue; DiceKingdoms.Game.BuildingVisual second = null;
+            foreach (var bv in Object.FindObjectsOfType<DiceKingdoms.Game.BuildingVisual>())
+            {
+                if (bv == null || bv == best || !bv.gameObject.activeInHierarchy) continue;
+                Vector3 d = (Vector3)bv.transform.position - View.Focus; d.y = 0f;
+                if (d.sqrMagnitude < b2) { b2 = d.sqrMagnitude; second = bv; }
+            }
+            if (second != null) best = second;
+        }
+        var tints = best.buildingTints;
+        if (tints != null && best.coloredPaper != null)
+        {
+            if (kind == "sick") best.coloredPaper.Tint(tints.sickTint);
+            else if (kind == "hungry") best.coloredPaper.Tint(tints.hungryTint);
+            else if (kind == "burnt") best.coloredPaper.Tint(tints.burntTint);
+            else if (kind == "dead") best.coloredPaper.Tint(tints.deathInCombatTint);
+        }
+        var sb = new System.Text.StringBuilder($"tint {kind} on {best.name}:");
+        foreach (var r in best.GetComponentsInChildren<MeshRenderer>(true))
+        {
+            var m = r.sharedMaterial;
+            if (m == null || !m.HasProperty(EmissionTint)) continue;
+            string block = "";
+            if (r.HasPropertyBlock()) { var mpb = new MaterialPropertyBlock(); r.GetPropertyBlock(mpb); block = $" block {mpb.GetColor(EmissionTint)} f {mpb.GetFloat(EmissionFactor)}"; }
+            sb.Append($" [{r.name} {(r.gameObject.activeInHierarchy ? "on" : "off")} mat {m.name} tint {m.GetColor(EmissionTint)} f {m.GetFloat(EmissionFactor):0.00}{block} base {BaseGlow(r):0.00}]");
+        }
+        return sb.ToString();
+    }
+
     public static string Describe()
     {
         int on = 0, shadows = 0, lit = 0;
         foreach (var l in Lamps) { if (l.Want) on++; if (l.Shadow && l.Want) shadows++; }
         foreach (var l in Lanterns.Values) if (l.Lit) lit++;
-        return $"night {Level:0.00}: {Spots.Count} windows, {on} lit in view ({shadows} with shadows), {lit} lanterns of {Lanterns.Count}";
+        return $"night {Level:0.00}: {Spots.Count} windows, {on} lit of {_inView} in view ({_dim} dark, {shadows} with shadows), {lit} lanterns of {Lanterns.Count}";
     }
 
     public static void Restore()

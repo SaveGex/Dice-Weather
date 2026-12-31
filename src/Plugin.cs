@@ -16,7 +16,7 @@ public sealed class Plugin : BasePlugin
 {
     public const string Id = "dicekingdoms.weather", Number = "0.1.0";
     internal static ManualLogSource L;
-    internal static ConfigEntry<bool> TestCommands, AutoUpdate, DayNight, Fog, Clouds, Rain, Lightning, Gusts, Twisters, StormSea, NightLights, NightMist, WetGround;
+    internal static ConfigEntry<bool> TestCommands, AutoUpdate, DayNight, Fog, Clouds, Rain, Lightning, Gusts, Twisters, StormSea, NightLights, NightMist, WetGround, FireLight;
     internal static ConfigEntry<float> FogMax, Storminess, HarvestHour, DisastersHour, BuildHour, CombatHour;
     // Plan B: one key turns every effect off at once, in the middle of a match.
     internal static bool AllOff;
@@ -40,7 +40,8 @@ public sealed class Plugin : BasePlugin
         Lightning = Config.Bind("Effects", "Lightning", true, "Lightning from storms; a struck tree or building crackles with sparks for a moment (nothing is harmed).");
         Gusts = Config.Bind("Effects", "Gusts", true, "Strong gusts ahead of a storm.");
         Twisters = Config.Bind("Effects", "Twisters", true, "Now and then a strong storm drops a tornado onto the land, or a waterspout onto the sea.");
-        NightLights = Config.Bind("Effects", "NightLights", true, "At night the windows glow brighter and the houses nearest the view cast warm light around them.");
+        NightLights = Config.Bind("Effects", "NightLights", true, "At night light falls from the lit windows (the nearest with shadows), torches burn on the towers and villagers carry lanterns.");
+        FireLight = Config.Bind("Effects", "FireLight", true, "Burning buildings show flames, embers and flares, and cast a warm flickering light with shadows.");
         NightMist = Config.Bind("Effects", "NightMist", true, "A low mist at night, in which the lights glow.");
         WetGround = Config.Bind("Effects", "WetGround", true, "The ground turns dark and glossy where the rain falls, and dries slowly after.");
         Storminess = Config.Bind("Effects", "Storminess", 1f, new ConfigDescription("How often bad weather comes: 0 never, 1 normal, 2 often.", new AcceptableValueRange<float>(0f, 2f)));

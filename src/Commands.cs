@@ -166,7 +166,9 @@ internal static class Commands
                             ScreenCapture.CaptureScreenshot(Path.Combine(Dir, a[0] + ".png"));
                         }
                         break;
-                    case "twister": Twister.Test(View.Focus, a.Length > 0 && a[0] == "sea"); break;
+                    case "twister": Twister.Test(View.Focus, a.Length > 0 && a[0] == "sea", a.Length > 0 && a[a.Length - 1] == "still"); break;
+                    case "tw": Plugin.L.LogInfo(Twister.Describe()); break;
+                    case "twmurk": Twister.NoMurk = a.Length > 0 && a[0] == "0"; break;
                     case "cell":
                         // cell [thunder|shower] [life seconds] [strikes] [age]: a storm over the view from its first moment.
                         Thunder.Test(View.Focus, a.Length == 0 || a[0] != "shower", a.Length > 1 ? float.Parse(a[1], Inv) : 120f,
@@ -204,6 +206,10 @@ internal static class Commands
                     case "storms": Thunder.Clear(); break;
                     case "lamps": if (a.Length > 0) Night.Lumens = float.Parse(a[0], Inv); break;
                     case "night": Plugin.L.LogInfo(Night.Describe()); break;
+                    case "fire": Plugin.L.LogInfo(Fires.Test(a.Length > 0 ? float.Parse(a[0], Inv) : 0.25f)); break;
+                    case "fires": Plugin.L.LogInfo(Fires.Describe()); break;
+                    case "firelm": if (a.Length > 0) Fires.Lumens = float.Parse(a[0], Inv); break;
+                    case "tint": Plugin.L.LogInfo(Night.TestTint(a.Length > 0 ? a[0] : "sick")); break;
                     case "pset": Wet.Set(a[0], float.Parse(a[1], Inv)); break;
                     case "pcol": Wet.Set(a[0], new Color(float.Parse(a[1], Inv), float.Parse(a[2], Inv), float.Parse(a[3], Inv), a.Length > 4 ? float.Parse(a[4], Inv) : 1f)); break;
                     case "wetsea": Wet.Sea = a.Length == 0 || a[0] != "0"; Wet.Clear(); break;

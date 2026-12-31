@@ -72,6 +72,7 @@ internal static class Sky
         Plugin.Try("storm off", Storm.Clear);
         Plugin.Try("storms off", Thunder.Clear);
         Plugin.Try("night off", Night.Restore);
+        Plugin.Try("fires off", Fires.Restore);
         Plugin.Try("wet off", Wet.Clear);
         Plugin.Try("sway off", Sway.Restore);
         Plugin.Try("twister off", Twister.Clear);
@@ -207,6 +208,7 @@ internal static class Sky
         Level = Mathf.MoveTowards(Level, target, dt * (_forced != null ? 0.3f : 0.06f));
         Day.Frame(dt, t);
         Night.Frame(dt, t); Driver.Lap(2);
+        Fires.Frame(dt, t);
         Thunder.Frame(dt, t);
         Haze.Frame(dt, t); Driver.Lap(3);
         Overcast.Frame(dt, t);

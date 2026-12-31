@@ -9,7 +9,7 @@ using UV3 = UnityEngine.Vector3;
 
 namespace Weather;
 
-internal enum BitKind : byte { None, Drop, Splash, Spark, Chip, Orbit, Spray }
+internal enum BitKind : byte { None, Drop, Splash, Spark, Chip, Orbit, Spray, Flame, Ember, Foam, Litter }
 
 // Every small moving thing of the weather in three meshes rebuilt each frame in managed code: one lit like the islands'
 // paper (debris, spray), one of clear glassy water (rain drops and their splashes, catching the light) and one that
@@ -17,7 +17,7 @@ internal enum BitKind : byte { None, Drop, Splash, Spark, Chip, Orbit, Spray }
 // about.
 internal static class Bits
 {
-    const int MaxLit = 3000, MaxWet = 6000, MaxGlow = 600;
+    const int MaxLit = 3000, MaxWet = 6000, MaxGlow = 600, MaxFlame = 1500;
 
     struct P
     {
@@ -47,15 +47,15 @@ internal static class Bits
         public Pool(int max) { Max = max; Ps = new P[max]; V = new Vector3[max * 4]; N = new Vector3[max * 4]; Uv = new Vector2[max * 4]; }
     }
 
-    static Pool _lit, _wet, _glow;
+    static Pool _lit, _wet, _glow, _flame;
     static bool _broken;
     static readonly System.Random R = new();
     static readonly Vector3 Away = new(0f, -9999f, 0f);
     static Texture2D _white;
-    static MaterialPropertyBlock _glowBlock;
+    static MaterialPropertyBlock _glowBlock, _flameBlock;
     static readonly int ColourPalette = Shader.PropertyToID("_ColorPalette"), EmissionPalette = Shader.PropertyToID("_EmissionPalette"),
         EmissionTint = Shader.PropertyToID("_EmissionTint"), EmissionFactor = Shader.PropertyToID("_EmissionFactor");
-    public static int Alive => (_lit?.Alive ?? 0) + (_wet?.Alive ?? 0) + (_glow?.Alive ?? 0);
+    public static int Alive => (_lit?.Alive ?? 0) + (_wet?.Alive ?? 0) + (_glow?.Alive ?? 0) + (_flame?.Alive ?? 0);
     static float Rnd => (float)R.NextDouble();
 
     // An 8x8 palette of white, for things that glow.
@@ -128,6 +128,17 @@ internal static class Bits
         {
             _lit = Make(MaxLit, "dice-weather-bits", false);
             _glow = Make(MaxGlow, "dice-weather-sparks", true);
+            // Flames: the islands' own palette glowing in its yellows, oranges and reds.
+            _flame = Make(MaxFlame, "dice-weather-flames", false);
+            if (_flame != null)
+            {
+                var pal = Ground.Paper().GetTexture(ColourPalette);
+                _flameBlock ??= new MaterialPropertyBlock();
+                if (pal != null) _flameBlock.SetTexture(EmissionPalette, pal);
+                _flameBlock.SetColor(EmissionTint, Color.white);
+                _flameBlock.SetFloat(EmissionFactor, 5f);
+                _flame.Go.GetComponent<MeshRenderer>().SetPropertyBlock(_flameBlock);
+            }
             // Clear water if the game can draw it, else the paper (white streaks) as before.
             var glass = Water.Glass();
             _wet = Make(MaxWet, "dice-weather-rain", false, glass) ?? Make(MaxWet, "dice-weather-rain", false);
@@ -138,13 +149,13 @@ internal static class Bits
 
     public static void Clear()
     {
-        foreach (var p in new[] { _lit, _wet, _glow })
+        foreach (var p in new[] { _lit, _wet, _glow, _flame })
         {
             if (p == null) continue;
             if (p.Go != null) Object.Destroy(p.Go);
             if (p.Mesh != null) Object.Destroy(p.Mesh);
         }
-        _lit = _wet = _glow = null;
+        _lit = _wet = _glow = _flame = null;
     }
 
     public static int Free => _lit?.Free.Count ?? MaxLit;
@@ -156,7 +167,7 @@ internal static class Bits
         int i = pool.Free.Pop();
         ref var p = ref pool.Ps[i];
         p = new P { Kind = kind, Pos = pos, Vel = vel, Cell = cell, Size = size, Life = life, Rot = Rand.Rotation(R), GroundY = float.NaN };
-        if (kind is BitKind.Chip or BitKind.Orbit or BitKind.Spray or BitKind.Spark)
+        if (kind is BitKind.Chip or BitKind.Orbit or BitKind.Spray or BitKind.Spark or BitKind.Ember)
             p.Spin = Rand.OnSphere() * (Rnd * 600f + 200f);
         var uv = Cells.Uv(cell);
         for (int k = 0; k < 4; k++) pool.Uv[i * 4 + k] = uv;
@@ -204,6 +215,36 @@ internal static class Bits
         Take(_lit, BitKind.Spray, pos, vel, Cells.White, size, life > 0f ? life : 1.2f + Rnd * 0.8f);
     }
 
+    // A tongue of flame: it licks upward, sways in the wind and shrinks away.
+    public static void Flame(Vector3 pos, Vector3 vel, byte cell, float size, float life)
+    {
+        if (!Ready() || _flame == null) return;
+        Take(_flame, BitKind.Flame, pos, vel, cell, size, life);
+    }
+
+    // An ember flying up out of a fire.
+    public static void Ember(Vector3 pos, Vector3 vel, float life = 1.4f)
+    {
+        if (!Ready() || _flame == null) return;
+        Take(_flame, BitKind.Ember, pos, vel, R.Next(3) == 0 ? Cells.YellowLight : Cells.OrangeLight, 0.018f + Rnd * 0.018f, life);
+    }
+
+    // A fleck of foam left on the sea: it spreads a little and melts away.
+    public static void Foam(Vector3 pos, float size, float life)
+    {
+        if (!Ready()) return;
+        int i = Take(_lit, BitKind.Foam, pos, Vector3.zero, Cells.White, size, life);
+        if (i >= 0) _lit.Ps[i].Rot = Quaternion.AngleAxis(Rnd * 360f, Vector3.up);
+    }
+
+    // A scrap of torn turf or litter lying where something tore across the ground; gone after a while.
+    public static void Litter(Vector3 pos, byte cell, float size, float life)
+    {
+        if (!Ready()) return;
+        int i = Take(_lit, BitKind.Litter, pos, Vector3.zero, cell, size, life);
+        if (i >= 0) _lit.Ps[i].Rot = Quaternion.AngleAxis(Rnd * 360f, Vector3.up) * Quaternion.AngleAxis((Rnd - 0.5f) * 30f, Vector3.right);
+    }
+
     // Debris caught in a twister: it circles the funnel, climbing, and is flung out at the top.
     public static void Orbit(float angle, float height, float radius, float turn, float rise, byte cell, float size)
     {
@@ -222,6 +263,7 @@ internal static class Bits
         Step(_lit, dt, t, camPos);
         Step(_wet, dt, t, camPos);
         Step(_glow, dt, t, camPos);
+        if (_flame != null) Step(_flame, dt, t, camPos);
     }
 
     static void Step(Pool pool, float dt, float t, Vector3 camPos)
@@ -267,14 +309,38 @@ internal static class Bits
                     Quad(pool, b, p.Pos, Quaternion.identity, s, s * 0.25f);
                     continue;
                 }
+                case BitKind.Flame:
+                {
+                    // Drawn as a diamond standing up along its rise and facing the camera, like the game's low-poly
+                    // fire: it swells for a moment, then thins and is gone.
+                    float k = p.Age / p.Life;
+                    p.Vel += (Vector3.up * 2.4f + Wind.Dir * (Wind.Strength * 1.5f) - p.Vel * 2.6f) * dt;
+                    p.Pos += p.Vel * dt;
+                    float s = p.Size * (k < 0.2f ? 0.55f + 2.25f * k : 1.25f * (1f - k));
+                    var up = (p.Vel.normalized * 0.4f + Vector3.up).normalized;
+                    var side = Vector3.Cross(up, camPos - p.Pos).normalized;
+                    pool.V[b] = p.Pos - up * s; pool.V[b + 1] = p.Pos + side * (s * 0.65f); pool.V[b + 2] = p.Pos + up * (s * 1.6f); pool.V[b + 3] = p.Pos - side * (s * 0.65f);
+                    var toCam = (camPos - p.Pos).normalized;
+                    pool.N[b] = pool.N[b + 1] = pool.N[b + 2] = pool.N[b + 3] = toCam;
+                    continue;
+                }
+                case BitKind.Foam:
+                case BitKind.Litter:
+                {
+                    float k = p.Age / p.Life;
+                    float s = p.Kind == BitKind.Foam ? p.Size * (0.6f + 0.8f * Mathf.Min(1f, k * 3f)) * Mathf.Clamp01((1f - k) / 0.3f)
+                        : p.Size * Mathf.Clamp01((1f - k) / 0.15f);
+                    Quad(pool, b, p.Pos, p.Rot, s, s * 0.8f);
+                    continue;
+                }
                 case BitKind.Orbit:
                 {
                     p.Angle += p.Turn * dt / Mathf.Max(0.3f, p.Radius);
                     p.Height += p.Rise * dt;
                     float top = Twister.Top;
                     float radius = p.Radius * (0.35f + 0.65f * Mathf.Pow(Mathf.Clamp01(p.Height / top), 0.8f)) * Twister.Width;
-                    var c = Twister.Base;
-                    var at = c + new Vector3(Mathf.Cos(p.Angle) * radius, p.Height, Mathf.Sin(p.Angle) * radius);
+                    var c = Twister.CentreAt(p.Height);
+                    var at = c + new Vector3(Mathf.Cos(p.Angle) * radius, 0f, Mathf.Sin(p.Angle) * radius);
                     if (p.Height > top || !Twister.Active)
                     {
                         // Flung out of the top (or let go when the twister dies).
@@ -291,8 +357,9 @@ internal static class Bits
                 default:
                 {
                     // Chips, spray, sparks: fly, fall, tumble; land on the ground or in the sea and are gone.
-                    float drag = p.Kind == BitKind.Spray ? 1.2f : p.Kind == BitKind.Spark ? 0.6f : 0.35f;
-                    p.Vel += (gravity * (p.Kind == BitKind.Spark ? 0.25f : 1f) + Wind.Dir * (Wind.Strength * 2f) - p.Vel * drag) * dt;
+                    bool spark = p.Kind is BitKind.Spark or BitKind.Ember;
+                    float drag = p.Kind == BitKind.Spray ? 1.2f : spark ? 0.6f : 0.35f;
+                    p.Vel += (gravity * (p.Kind == BitKind.Ember ? 0.08f : spark ? 0.25f : 1f) + Wind.Dir * (Wind.Strength * 2f) - p.Vel * drag) * dt;
                     p.Pos += p.Vel * dt;
                     if (float.IsNaN(p.GroundY) || ((int)(p.Age * 10f) & 3) == 0)
                     {
@@ -301,8 +368,8 @@ internal static class Bits
                     }
                     if (p.Pos.y < p.GroundY) { Kill(pool, i); continue; }
                     p.Rot = (p.Rot * Quaternion.AngleAxis(p.Spin.magnitude * dt, p.Spin)).normalized;
-                    float s = p.Kind == BitKind.Spark ? p.Size * (1f - p.Age / p.Life) : p.Size;
-                    Quad(pool, b, p.Pos, p.Rot, s, s * (p.Kind == BitKind.Spark ? 0.35f : 0.7f));
+                    float s = spark ? p.Size * (1f - p.Age / p.Life) : p.Size;
+                    Quad(pool, b, p.Pos, p.Rot, s, s * (spark ? 0.35f : 0.7f));
                     continue;
                 }
             }
