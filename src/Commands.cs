@@ -22,6 +22,7 @@ namespace Weather;
 //   bolt               a lightning strike near the middle of the view
 //   twister land|sea   a tornado or a waterspout near the middle of the view
 //   look X Z [R]       fly the game's camera to a point
+//   clouds ...         how the game's clouds drift (see below); casters [R]: what casts the sun's shadows, casters.txt
 internal static class Commands
 {
     static readonly string Dir = Path.Combine(Paths.CachePath, "weather");
@@ -67,6 +68,17 @@ internal static class Commands
                         break;
                     case "probe": Probe(); break;
                     case "probe2": Probe2(); break;
+                    case "clouds":
+                        // clouds [steer 0/1 | speed S | vel X Z | old 0/1 | deform D]: how the game's clouds drift (test): steered
+                        // with the round's wind or left to the game, at what pace, a fixed drift, the old storm speed-up.
+                        if (a.Length > 1 && a[0] == "steer") Overcast.Steer = a[1] != "0";
+                        if (a.Length > 1 && a[0] == "speed") Overcast.SteerSpeed = float.Parse(a[1], Inv);
+                        if (a.Length > 1 && a[0] == "old") Overcast.OldWind = a[1] != "0";
+                        if (a.Length > 1 && a[0] == "deform") Overcast.TestDeform = float.Parse(a[1], Inv);
+                        if (a.Length > 0 && a[0] == "vel") { Overcast.TestVel = a.Length > 2 ? new Vector3(float.Parse(a[1], Inv), 0f, float.Parse(a[2], Inv)) : null; if (a.Length <= 2) Overcast.Steering = Vector3.zero; }
+                        Plugin.L.LogInfo(Overcast.Probe());
+                        break;
+                    case "casters": Plugin.L.LogInfo(Sun.Casters(a.Length > 0 ? float.Parse(a[0], Inv) : 8f)); break;
                     case "water": WaterInfo(); break;
                     case "glass": Glass(); break;
                     case "find":

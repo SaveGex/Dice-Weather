@@ -88,7 +88,34 @@ internal static class Sun
         float drift = Noise.Perlin(t * 0.004f + 17.3f, 3.7f);
         Fair = TestFair >= 0f ? TestFair : Mathf.Clamp01((drift - 0.35f) * 2.2f) * day * (Plugin.Clouds.Value ? 1f : 0f);
         Shade(dt, t);
+        Smoke();
         _volume.weight = 1f;
+    }
+
+    // ---- no shadows from smoke ----
+
+    // The game's particles (chimney smoke) cast the sun's shadows as if they were solid: from each puff a dark blot lies
+    // off across the ground, far from the house with a low sun. Smoke that thin throws no shadow one sees.
+    static readonly System.Collections.Generic.List<(ParticleSystemRenderer r, ShadowCastingMode was)> Unshadowed = new();
+    static float _nextSmoke;
+    public static bool SmokeShadows;
+
+    static void Smoke()
+    {
+        if (SmokeShadows || Time.unscaledTime < _nextSmoke) return;
+        _nextSmoke = Time.unscaledTime + 2f;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Unshadowed.RemoveAll(x => x.r == null);
+        foreach (var r in Object.FindObjectsOfType<ParticleSystemRenderer>())
+            if (r != null && r.shadowCastingMode != ShadowCastingMode.Off) { Unshadowed.Add((r, r.shadowCastingMode)); r.shadowCastingMode = ShadowCastingMode.Off; }
+        SmokeMs = (float)sw.Elapsed.TotalMilliseconds;
+    }
+    static float SmokeMs;
+
+    static void Unsmoke()
+    {
+        foreach (var (r, was) in Unshadowed) if (r != null) r.shadowCastingMode = was;
+        Unshadowed.Clear();
     }
 
     // ---- the shadows of fair-weather clouds ----
@@ -113,8 +140,8 @@ internal static class Sun
         float below = (1f - Mathf.SmoothStep(0f, 1f, (camY - 55f) / 35f)) * (1f - Day.NightLevel);
         float k = Fair * below;
         bool near = Plugin.Clouds.Value && (Fringe > 0.01f || TestFringe >= 0f);
-        var w = Wind.Sample(View.Focus, out _);
-        _drift += (Wind.Dir * 0.6f + w * 1.6f) * dt;
+        // With the clouds' wind (see Overcast), not the gusts at the ground.
+        _drift += Overcast.Steering * dt;
         int used = 0;
         if ((k > 0.02f || near && below > 0.02f) && Puffing())
         {
@@ -264,6 +291,7 @@ internal static class Sun
             case "lambda": SplitLambda = v; _fitMax = -1f; break;
             case "fit": FitShadows = v > 0.5f; _fitMax = -1f; break;
             case "res": ShadowRes = (int)v; Restore(); break;
+            case "smoke": SmokeShadows = v > 0.5f; if (SmokeShadows) Unsmoke(); break;
         }
         return hd != null ? $"sun shadow: normal bias {hd.normalBias:0.00}, slope bias {hd.slopeBias:0.00}, max depth bias {hd.maxDepthBias:0.00}, filter {hd.filterSampleCount}/{hd.blockerSampleCount}, angular {hd.angularDiameter:0.00}, near plane {hd.shadowNearPlane:0.00}" : "sun shadow: no sun yet";
     }
@@ -358,8 +386,36 @@ internal static class Sun
         _dusk.sharedProfile = dusk;
     }
 
+    // Test: what casts the sun's shadows round the view, by kind (into casters.txt).
+    public static string Casters(float r)
+    {
+        var f = View.Focus;
+        var groups = new System.Collections.Generic.Dictionary<string, (int n, float y, float size, string where)>();
+        foreach (var rd in Object.FindObjectsOfType<Renderer>())
+        {
+            if (rd == null || !rd.enabled || !rd.gameObject.activeInHierarchy || rd.shadowCastingMode == ShadowCastingMode.Off) continue;
+            var b = rd.bounds;
+            var c = (Vector3)b.center;
+            if ((c.x - f.x) * (c.x - f.x) + (c.z - f.z) * (c.z - f.z) > r * r) continue;
+            var m = rd.sharedMaterial;
+            string name = rd.name;
+            int cut = name.IndexOf(" (");
+            if (cut > 0) name = name.Substring(0, cut);
+            string key = $"{rd.GetIl2CppType().Name} '{name}' shader '{m?.shader?.name}' material '{m?.name}' {rd.shadowCastingMode}";
+            groups.TryGetValue(key, out var g);
+            string where = g.where;
+            if (where == null) { var t = rd.transform; where = t.name; for (var u = t.parent; u != null; u = u.parent) where = u.name + "/" + where; }
+            groups[key] = (g.n + 1, g.y + c.y, g.size + ((Vector3)b.size).magnitude, where);
+        }
+        var sb = new System.Text.StringBuilder();
+        foreach (var kv in System.Linq.Enumerable.OrderByDescending(groups, x => x.Value.n))
+            sb.AppendLine($"{kv.Value.n,4}  y {kv.Value.y / kv.Value.n:0.00} size {kv.Value.size / kv.Value.n:0.00}  {kv.Key}  e.g. {kv.Value.where}");
+        System.IO.File.WriteAllText(System.IO.Path.Combine(BepInEx.Paths.CachePath, "weather", "casters.txt"), sb.ToString());
+        return $"casters: {groups.Count} kinds within {r} of {f}";
+    }
+
     public static string Describe() =>
-        $"sun: elevation {Elevation:0.00} colour {(_light != null ? _light.color.ToString() : "-")} max {(_cycle != null ? _cycle.sunMaxIntensity : -1f):0.00} (game {_origMax:0.00}), sky light {(_indirect != null ? _indirect.indirectDiffuseLightingMultiplier.value : -1f):0.00}, AO {Occlusion}, shadows to {(_shadows != null ? _shadows.maxShadowDistance.value : -1f):0} (splits {(_shadows != null ? $"{_shadows.cascadeShadowSplit0.value:0.000}/{_shadows.cascadeShadowSplit1.value:0.000}/{_shadows.cascadeShadowSplit2.value:0.000}" : "-")}, near {_fitNear:0}), contact {_contactOn}{(_contact != null && !_contact.enable.value ? " (off)" : "")}, fair clouds {Fair:0.00} ({PuffsShown} shadow puffs{(PuffsShown > 0 && Puffs[0] != null ? $", first at {Puffs[0].transform.position} size {Puffs[0].transform.localScale.x:0.0}" : "")}), storm fringe {Fringe:0.00}, shadow map {_shadowRes}, dusk {Dusk:0.00}";
+        $"sun: elevation {Elevation:0.00} colour {(_light != null ? _light.color.ToString() : "-")} max {(_cycle != null ? _cycle.sunMaxIntensity : -1f):0.00} (game {_origMax:0.00}), sky light {(_indirect != null ? _indirect.indirectDiffuseLightingMultiplier.value : -1f):0.00}, AO {Occlusion}, shadows to {(_shadows != null ? _shadows.maxShadowDistance.value : -1f):0} (splits {(_shadows != null ? $"{_shadows.cascadeShadowSplit0.value:0.000}/{_shadows.cascadeShadowSplit1.value:0.000}/{_shadows.cascadeShadowSplit2.value:0.000}" : "-")}, near {_fitNear:0}), contact {_contactOn}{(_contact != null && !_contact.enable.value ? " (off)" : "")}, fair clouds {Fair:0.00} ({PuffsShown} shadow puffs{(PuffsShown > 0 && Puffs[0] != null ? $", first at {Puffs[0].transform.position} size {Puffs[0].transform.localScale.x:0.0}" : "")}), storm fringe {Fringe:0.00}, shadow map {_shadowRes}, dusk {Dusk:0.00}, smoke without shadows {Unshadowed.Count} (scan {SmokeMs:0.00} ms)";
 
     public static void Restore()
     {
@@ -370,6 +426,7 @@ internal static class Sun
             if (hd != null && hd.shadowResolution != null) { hd.shadowResolution.useOverride = _origResOverride; hd.shadowResolution.@override = _origRes; }
         }
         foreach (var go in Puffs) if (go != null) Object.Destroy(go);
+        Unsmoke();
         Fringe = 0f;
         _fitMax = _fitNear = -1f;
         Puffs.Clear();
