@@ -238,6 +238,9 @@ internal static class Commands
                             case "foamj": Waves.FoamJ = v; break;
                             case "foammin": Waves.FoamMin = v; break;
                             case "capat": Waves.CapAt = v; break;
+                            case "density": Waves.Density = v; break;
+                            case "vary": Waves.Vary = v; break;
+                            case "boost": Waves.Boost = v; break;
                             case "force": Waves.Force = v; break;
                             case "rate": Waves.Rate = v; break;
                         }

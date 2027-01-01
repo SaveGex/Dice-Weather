@@ -24,16 +24,18 @@ internal static class Waves
 {
     // Tuning (test: "waves KEY VALUE").
     public static float Calm = 0.1f, Breeze = 0.14f, Rough = 0.55f, Len = 1f, Speed = 1f, Choppy = 0.8f, G = 1.4f;
-    public static float Lit = 1f, Mirror = 1f, Glint = 2.2f, GlintW = 0.03f, Cap = 0.85f, FoamJ = 0.45f, FoamMin = 0.22f, CapAt = 0.45f;
+    public static float Lit = 1f, Mirror = 1f, Glint = 2.2f, GlintW = 0.03f, Cap = 0.9f, FoamJ = 0.6f, FoamMin = 0.3f, CapAt = 0.25f, Density = 0.8f, Vary = 0.35f, Boost = 0.8f;
     public static float ShoreIn = 1.5f, ShoreOut = 9f, Force = 0f, Step = 1f, Rate = 60f;
     public static int N = 64;
     public static bool Test = true, AutoStep = true;
 
-    const int Comps = 6;
-    static readonly float[] CAng = { 0f, 0.38f, -0.42f, 0.85f, -0.95f, 1.75f };
-    static readonly float[] CLen = { 10.5f, 7.6f, 6.3f, 4.8f, 4.1f, 5.5f };
-    static readonly float[] CW = { 1f, 0.7f, 0.6f, 0.42f, 0.36f, 0.3f };
-    static readonly float[] CPh = { 0f, 1.7f, 4.1f, 2.6f, 5.3f, 0.9f };
+    // The waves: uneven directions round the wind and uneven lengths, each match a little different again (turned,
+    // stretched, shifted at random), so no rows line up.
+    const int Comps = 8;
+    static readonly float[] CAng = { 0f, 0.31f, -0.47f, 0.73f, -0.88f, 1.21f, -1.37f, 0.12f };
+    static readonly float[] CLen = { 11.3f, 8.9f, 7.1f, 6.2f, 5.3f, 4.6f, 3.9f, 13.7f };
+    static readonly float[] CW = { 1f, 0.75f, 0.62f, 0.5f, 0.42f, 0.34f, 0.28f, 0.55f };
+    static readonly float[] WAng = new float[Comps], WLen = new float[Comps], CPh = new float[Comps];
     static readonly float[] Dx = new float[Comps], Dz = new float[Comps], K = new float[Comps], Om = new float[Comps];
     static readonly float[] U = new float[Comps], Q = new float[Comps];
     static float _baseAng = float.NaN;
@@ -60,7 +62,7 @@ internal static class Waves
     // Light for this frame.
     static Vector3 _eye, _toSun;
     static Color _sunC, _skyC;
-    static float _lightK, _glintK, _night, _seaLum, _skyLum, _lumMax, _darkMax;
+    static float _lightK, _glintK, _night, _seaLum, _skyLum, _lumMax, _darkMax, _gain, _t;
 
     public static float Ms;
     static float _maxAmp;
@@ -121,23 +123,21 @@ internal static class Waves
         if (_shore == null || Time.unscaledTime > _nextField) { _nextField = Time.unscaledTime + 30f; Field(); }
         if (AutoStep)
         {
-            // Finer facets close up, coarser far out, so they stay about the same size on screen (the same waves).
-            float h = View.Height;
-            int lv = Step >= 8f ? 3 : Step >= 4f ? 2 : Step >= 2f ? 1 : 0;
-            if (h > 24f * (1 << lv) * 1.12f && lv < 3) lv++;
-            else if (lv > 0 && h < 12f * (1 << lv) * 0.88f) lv--;
-            Step = 1 << lv;
+            // Finer facets close up, coarser far out, so they stay about the same size on screen. The size follows the
+            // zoom smoothly (no jump from one size to the next), and keeps still while the view does.
+            float want = Math.Clamp(View.Height / 20f, 1f, 8f);
+            if (MathF.Abs(want / Step - 1f) > 0.01f) Step = want;
         }
         bool rebuilt = false;
-        if (_n != N || _step != Step || _px == null) { Alloc(); rebuilt = true; }
+        if (_n != N || _px == null) { Alloc(); rebuilt = true; }
         // Over the game's sea even where its own wobble lifts it.
         float y = _y + _sea.GetFloat("_DisplacementAmplitude") + 0.08f;
         var f = View.Focus;
-        float snap = _step * 2f;
+        float snap = Step * 2f;
         int cx = (int)MathF.Round(f.x / snap), cz = (int)MathF.Round(f.z / snap);
-        if (rebuilt || cx != _cx || cz != _cz || MathF.Abs(_oy - y) > 0.01f)
+        if (rebuilt || cx != _cx || cz != _cz || _step != Step || MathF.Abs(_oy - y) > 0.01f)
         {
-            _cx = cx; _cz = cz; _oy = y;
+            _cx = cx; _cz = cz; _oy = y; _step = Step;
             Place(y);
             _lastT = -1f;
         }
@@ -149,7 +149,7 @@ internal static class Waves
 
     static void Alloc()
     {
-        _n = N; _step = Step;
+        _n = N;
         int c = (_n + 1) * (_n + 1), v = _n * _n * 6;
         _px = new float[c]; _py = new float[c]; _pz = new float[c]; _jac = new float[c]; _amp = new float[c]; _crest = new float[c];
         _c = new Color[v];
@@ -166,10 +166,10 @@ internal static class Waves
         for (int j = 0; j < _n; j++)
             for (int i = 0; i < _n; i++)
             {
-                var a = new Vector3(i * _step, 0f, j * _step);
-                var b = new Vector3((i + 1) * _step, 0f, j * _step);
-                var cc = new Vector3((i + 1) * _step, 0f, (j + 1) * _step);
-                var d = new Vector3(i * _step, 0f, (j + 1) * _step);
+                var a = new Vector3(i, 0f, j);
+                var b = new Vector3(i + 1, 0f, j);
+                var cc = new Vector3(i + 1, 0f, j + 1);
+                var d = new Vector3(i, 0f, j + 1);
                 if (((i + j) & 1) == 0) { vs[o++] = a; vs[o++] = cc; vs[o++] = b; vs[o++] = a; vs[o++] = d; vs[o++] = cc; }
                 else { vs[o++] = a; vs[o++] = d; vs[o++] = b; vs[o++] = b; vs[o++] = d; vs[o++] = cc; }
             }
@@ -179,7 +179,8 @@ internal static class Waves
         _mesh.colors = _gc;
         _mesh.uv = uv;
         _mesh.triangles = new Il2CppStructArray<int>(tris);
-        float half = _n * _step * 0.5f;
+        // In cells: the sheet is scaled to the facet size.
+        float half = _n * 0.5f;
         _mesh.bounds = new Bounds(new Vector3(half, 0f, half), new Vector3(half * 2f + 2f, 2f, half * 2f + 2f));
         _cx = int.MinValue;
     }
@@ -189,29 +190,44 @@ internal static class Waves
         float half = _n * _step * 0.5f;
         _ox0 = _cx * _step * 2f - half; _oz0 = _cz * _step * 2f - half;
         _go.transform.position = new Vector3(_ox0, y, _oz0);
+        _go.transform.localScale = new Vector3(_step, 1f, _step);
     }
 
     static void Components()
     {
-        if (float.IsNaN(_baseAng)) _baseAng = float.IsNaN(Wind.Base) ? Wind.Angle : Wind.Base;
+        if (float.IsNaN(_baseAng))
+        {
+            _baseAng = float.IsNaN(Wind.Base) ? Wind.Angle : Wind.Base;
+            var rnd = new System.Random();
+            for (int c = 0; c < Comps; c++)
+            {
+                WAng[c] = CAng[c] + ((float)rnd.NextDouble() - 0.5f) * 0.22f;
+                WLen[c] = CLen[c] * (0.88f + 0.24f * (float)rnd.NextDouble());
+                CPh[c] = (float)rnd.NextDouble() * 2f * MathF.PI;
+            }
+        }
         float wind = Wind.Angle, sum = 0f;
         for (int c = 0; c < Comps; c++)
         {
-            float a = _baseAng + CAng[c];
+            float a = _baseAng + WAng[c];
             Dx[c] = MathF.Cos(a); Dz[c] = MathF.Sin(a);
-            K[c] = 2f * MathF.PI / (CLen[c] * Len);
+            K[c] = 2f * MathF.PI / (WLen[c] * Len);
             Om[c] = MathF.Sqrt(G * K[c]) * Speed;
             // Waves running with the wind are fed by it; the others are the swell left from before.
             float al = MathF.Max(0f, MathF.Cos(a - wind));
             U[c] = CW[c] * (0.35f + 0.65f * al * al);
             sum += U[c];
         }
-        float top = Calm + Breeze + Rough;
+        float top = Calm + Breeze + Rough, kept = 0f;
         for (int c = 0; c < Comps; c++)
         {
-            U[c] /= sum;
-            // Waves too short for the grid's cells are left out (they would only flicker).
-            U[c] *= Mathf.Clamp01((CLen[c] * Len / _step - 2.5f) / 1.5f);
+            // Waves too short for the grid's cells are left out (they would only flicker), the others carry the sea.
+            U[c] *= Mathf.Clamp01((WLen[c] * Len / _step - 2.5f) / 1.5f);
+            kept += U[c];
+        }
+        for (int c = 0; c < Comps; c++)
+        {
+            U[c] /= MathF.Max(kept, 1e-4f);
             // Steeper crests the higher the sea, never folding over.
             Q[c] = Choppy / (K[c] * top);
         }
@@ -254,7 +270,9 @@ internal static class Waves
                 }
                 float sh = Mathf.Clamp01((Shore(x, z) - ShoreIn) / (ShoreOut - ShoreIn));
                 sh = sh * sh * (3f - 2f * sh);
-                float am = (calm + Rough * storm) * sh * e;
+                // Stretches of higher and lower sea drifting slowly, as the wind gusts over the water.
+                float mod = 1f + Vary * (2f * Noise.Perlin(x * 0.022f + t * 0.013f, z * 0.022f - t * 0.009f) - 1f);
+                float am = (calm + Rough * storm) * mod * sh * e;
                 _amp[j * w + i] = am;
                 if (am > _maxAmp) _maxAmp = am;
             }
@@ -268,6 +286,7 @@ internal static class Waves
         int w = _n + 1;
         float ox = _ox0, oz = _oz0;
         Amplitudes(t, ox, oz);
+        _t = t;
         Span<float> cs = stackalloc float[Comps], sn = stackalloc float[Comps], cd = stackalloc float[Comps], sd = stackalloc float[Comps];
         for (int c = 0; c < Comps; c++) { float d = K[c] * Dx[c] * _step; cd[c] = MathF.Cos(d); sd[c] = MathF.Sin(d); }
         for (int j = 0; j < w; j++)
@@ -295,14 +314,8 @@ internal static class Waves
                 float a = _amp[k];
                 _px[k] = i * _step + a * hx; _pz[k] = j * _step + a * hz; _py[k] = a * hy;
                 _jac[k] = (1f - a * jxx) * (1f - a * jzz) - a * a * jxz * jxz;
-                // Where a crest may break: high on the wave, and not everywhere at once (patches drifting downwind).
-                float cr = 0f;
-                if (a > FoamMin)
-                {
-                    float x = ox + i * _step;
-                    cr = Mathf.Clamp01((hy - CapAt) / 0.25f) * Mathf.Clamp01((Noise.Perlin(x * 0.08f - Dx[0] * t * 0.15f, z * 0.08f - Dz[0] * t * 0.15f) - 0.3f) / 0.3f);
-                }
-                _crest[k] = cr;
+                // How high on the wave (for white caps), before the sea's height there.
+                _crest[k] = hy;
             }
         }
         int o = 0;
@@ -311,8 +324,9 @@ internal static class Waves
             for (int i = 0; i < _n; i++)
             {
                 int a = j * w + i, b = a + 1, c = a + w + 1, d = a + w;
-                if (((i + j) & 1) == 0) { Facet(ref o, a, c, b, ox, oz); Facet(ref o, a, d, c, ox, oz); }
-                else { Facet(ref o, a, d, b, ox, oz); Facet(ref o, b, d, c, ox, oz); }
+                int ix = 2 * _cx - _n / 2 + i, iz = 2 * _cz - _n / 2 + j;
+                if (((i + j) & 1) == 0) { Facet(ref o, a, c, b, ox, oz, ix, iz, 0); Facet(ref o, a, d, c, ox, oz, ix, iz, 1); }
+                else { Facet(ref o, a, d, b, ox, oz, ix, iz, 0); Facet(ref o, b, d, c, ox, oz, ix, iz, 1); }
             }
         _caps = _capCount;
         unsafe { fixed (Color* p = _c) Buffer.MemoryCopy(p, (void*)(_gc.Pointer + 4 * IntPtr.Size), _c.Length * 16L, _c.Length * 16L); }
@@ -343,11 +357,16 @@ internal static class Waves
         // the sheet as a whole neither lightens nor darkens the sea (its edge would show).
         _seaLum = 0.45f * Mathf.Lerp(1f, 0.1f, _night) * (1f - 0.45f * storm);
         // Never harsh: no face much lighter or darker than the sea round it, least of all at night and in the rain.
-        _lumMax = 0.14f * Mathf.Lerp(1f, 0.25f, _night) * (1f - 0.4f * storm);
+        // The sun high up shows the facets least (it lights them all alike, and from above they mirror the same sky),
+        // so more there.
+        float noon = Mathf.Clamp01((_toSun.y - 0.35f) / 0.4f);
+        // Seen from far the facets are bigger and only the longer waves are left, gentler in slope: a little more there.
+        _gain = (1f + Boost * noon) * MathF.Min(1.8f, 1f + 0.3f * (_step - 1f));
+        _lumMax = 0.14f * (1f + 0.3f * noon) * Mathf.Lerp(1f, 0.25f, _night) * (1f - 0.4f * storm);
         _darkMax = Mathf.Lerp(0.42f, 0.2f, _night) * (1f - 0.35f * storm);
     }
 
-    static void Facet(ref int o, int a, int b, int c, float ox, float oz)
+    static void Facet(ref int o, int a, int b, int c, float ox, float oz, int ix, int iz, int tri)
     {
         float ax = _px[a], ay = _py[a], az = _pz[a];
         float ux = _px[b] - ax, uy = _py[b] - ay, uz = _pz[b] - az, vx = _px[c] - ax, vy = _py[c] - ay, vz = _pz[c] - az;
@@ -366,7 +385,7 @@ internal static class Waves
             // the sky) or towards it. Both only as far as the face is tilted, so over a wave they even out.
             float dSun = nx * _toSun.x + ny * _toSun.y + nz * _toSun.z - _toSun.y;
             float dEye = -(mx * nx + my * ny + mz * nz) + my;
-            float sun = dSun * Lit * _lightK, sky = -dEye * Mirror * _skyLum;
+            float sun = dSun * Lit * _lightK * _gain, sky = -dEye * Mirror * _skyLum * _gain;
             float lum = Math.Clamp(sun + sky, -_lumMax, _lumMax), r = 0f, gr = 0f, bl = 0f, dark = 0f;
             if (lum > 0f)
             {
@@ -383,11 +402,28 @@ internal static class Waves
             float rs = rx * _toSun.x + ry * _toSun.y + rz * _toSun.z, g = 0f;
             if (rs > 1f - GlintW) { g = (rs - (1f - GlintW)) / GlintW; g *= g; }
             if (g > 0f) { float sg = g * Glint * _glintK; r += _sunC.r * sg; gr += _sunC.g * sg; bl += _sunC.b * sg; }
-            // White caps where the crest bunches the water up the most, in a sea high enough to break.
-            float jac = (_jac[a] + _jac[b] + _jac[c]) * (1f / 3f);
-            float crest = (_crest[a] + _crest[b] + _crest[c]) * (1f / 3f);
-            float cap = MathF.Max(Mathf.Clamp01((FoamJ - jac) / 0.2f), crest) * Mathf.Clamp01((amp - FoamMin) / 0.12f) * Cap;
-            if (cap > 0f)
+            // White caps: only in a sea high enough to break (a storm near), only on faces high on the steepest crests,
+            // only on some faces (each its own, so they come small and broken), each fading in and out over a few seconds.
+            float cap = 0f, gate = Mathf.Clamp01((amp - FoamMin) / 0.25f);
+            if (gate > 0f)
+            {
+                uint hsh = (uint)ix * 73856093u ^ (uint)iz * 19349663u ^ (uint)(tri + 1) * 83492791u;
+                hsh ^= hsh >> 13; hsh *= 0x5bd1e995u; hsh ^= hsh >> 15;
+                float h1 = (hsh & 0xffff) / 65536f, h2 = ((hsh >> 16) & 0xff) / 256f, h3 = (hsh >> 24) / 256f;
+                if (h1 < gate * Density)
+                {
+                    float hAvg = (_crest[a] + _crest[b] + _crest[c]) * (1f / 3f);
+                    float crest = Mathf.Clamp01((hAvg - CapAt) / 0.3f);
+                    crest *= crest * (3f - 2f * crest);
+                    float jac = (_jac[a] + _jac[b] + _jac[c]) * (1f / 3f);
+                    float steep = Mathf.Clamp01((FoamJ - jac) / 0.3f);
+                    float life = 0.5f + 0.5f * MathF.Sin(_t * (2f * MathF.PI / (3.5f + 3f * h2)) + h3 * 2f * MathF.PI);
+                    life = Mathf.Clamp01((life - 0.3f) / 0.5f);
+                    life *= life * (3f - 2f * life);
+                    cap = crest * (0.6f + 0.4f * steep) * life * Cap;
+                }
+            }
+            if (cap > 0.01f)
             {
                 float lw = 0.35f + 0.65f * Mathf.Lerp(1f, 0.15f, _night);
                 r = r * (1f - cap) + lw * cap; gr = gr * (1f - cap) + lw * cap; bl = bl * (1f - cap) + lw * 1.02f * cap;
@@ -472,7 +508,7 @@ internal static class Waves
     }
 
     public static string Describe() =>
-        $"Sea swell {(_shown ? "on" : "off")}: {Ms:0.00} ms a frame, {_n}x{_n} step {_step}, highest {_maxAmp:0.00} ({_caps} white-cap faces), force {Force}, calm {Calm} breeze {Breeze} rough {Rough} len {Len} speed {Speed} choppy {Choppy}, lit {Lit} mirror {Mirror} glint {Glint}/{GlintW} cap {Cap} at {FoamJ} min {FoamMin}, light {_lightK:0.00} glint {_glintK:0.00}, wind {Wind.Strength:0.00} at {Wind.Angle:0.00} base {_baseAng:0.00}, view height {View.Height:0}";
+        $"Sea swell {(_shown ? "on" : "off")}: {Ms:0.00} ms a frame, {_n}x{_n} step {_step}, highest {_maxAmp:0.00} ({_caps} white-cap faces), force {Force}, calm {Calm} breeze {Breeze} rough {Rough} len {Len} speed {Speed} choppy {Choppy}, lit {Lit} mirror {Mirror} glint {Glint}/{GlintW} cap {Cap} at {CapAt}/{FoamJ} min {FoamMin} density {Density}, vary {Vary} boost {Boost} gain {_gain:0.00}, light {_lightK:0.00} glint {_glintK:0.00}, wind {Wind.Strength:0.00} at {Wind.Angle:0.00} base {_baseAng:0.00}, view height {View.Height:0}";
 
     // The game's sea: its material's every property (test).
     public static void Probe(string dir)

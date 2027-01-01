@@ -37,7 +37,7 @@ public sealed class Plugin : BasePlugin
         Clouds = Config.Bind("Effects", "StormClouds", true, "Storm clouds: a towering dark cloud for each storm (seen when the camera is far out), the picture darkening under it, the game's clouds thickening.");
         Rain = Config.Bind("Effects", "Rain", true, "Rain under storms: clear glinting drops with splashes, and a grey curtain of rain under the cloud.");
         StormSea = Config.Bind("Effects", "StormSea", true, "Rougher, darker sea with white horses under a storm.");
-        SeaWaves = Config.Bind("Effects", "SeaWaves", false, "Low-poly swell on the open sea: faceted waves running with the wind that catch the light, higher and breaking into white caps under storms, calming near the islands.");
+        SeaWaves = Config.Bind("Effects", "SeaWaves", true, "Low-poly swell on the open sea: faceted waves running with the wind that catch the light, higher and breaking into white caps under storms, calming near the islands.");
         Lightning = Config.Bind("Effects", "Lightning", true, "Lightning from storms; a struck tree or building crackles with sparks for a moment (nothing is harmed).");
         Gusts = Config.Bind("Effects", "Gusts", true, "Strong gusts ahead of a storm.");
         Twisters = Config.Bind("Effects", "Twisters", true, "Now and then a strong storm drops a tornado onto the land, or a waterspout onto the sea.");
