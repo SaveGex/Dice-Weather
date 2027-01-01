@@ -210,6 +210,40 @@ internal static class Commands
                         Plugin.L.LogInfo($"Storm sea: amp {Thunder.SeaAmp} scale {Thunder.SeaScale} time {Thunder.SeaTime} foam {Thunder.FoamThr} foamscale {Thunder.FoamScale} foamtime {Thunder.FoamTime} dark {Thunder.SeaDark} lift {Thunder.SeaLift} sink {Thunder.SeaLandSink}");
                         break;
                     }
+                    case "waves":
+                    {
+                        // waves [on|off|probe|KEY VALUE]: the low-poly swell on the open sea (test).
+                        string key = a.Length > 0 ? a[0] : "";
+                        float v = a.Length > 1 ? float.Parse(a[1], Inv) : 0f;
+                        switch (key)
+                        {
+                            case "on": Waves.Test = true; break;
+                            case "off": Waves.Test = false; break;
+                            case "probe": Waves.Probe(Dir); break;
+                            case "step": Waves.Step = v; Waves.AutoStep = false; break;
+                            case "auto": Waves.AutoStep = v > 0f; break;
+                            case "n": Waves.N = (int)v; break;
+                            case "calm": Waves.Calm = v; break;
+                            case "breeze": Waves.Breeze = v; break;
+                            case "rough": Waves.Rough = v; break;
+                            case "len": Waves.Len = v; break;
+                            case "speed": Waves.Speed = v; break;
+                            case "choppy": Waves.Choppy = v; break;
+                            case "g": Waves.G = v; break;
+                            case "lit": Waves.Lit = v; break;
+                            case "sky": Waves.Mirror = v; break;
+                            case "glint": Waves.Glint = v; break;
+                            case "glintw": Waves.GlintW = v; break;
+                            case "cap": Waves.Cap = v; break;
+                            case "foamj": Waves.FoamJ = v; break;
+                            case "foammin": Waves.FoamMin = v; break;
+                            case "capat": Waves.CapAt = v; break;
+                            case "force": Waves.Force = v; break;
+                            case "rate": Waves.Rate = v; break;
+                        }
+                        Plugin.L.LogInfo(Waves.Describe());
+                        break;
+                    }
                     case "storms": Thunder.Clear(); break;
                     case "lamps": if (a.Length > 0) Night.Lumens = float.Parse(a[0], Inv); break;
                     case "night": Plugin.L.LogInfo(Night.Describe()); break;
