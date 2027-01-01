@@ -24,7 +24,7 @@ internal static class Waves
 {
     // Tuning (test: "waves KEY VALUE").
     public static float Calm = 0.1f, Breeze = 0.14f, Rough = 0.55f, Len = 1f, Speed = 1f, Choppy = 0.8f, G = 1.4f;
-    public static float Lit = 1f, Mirror = 1f, Glint = 2.2f, GlintW = 0.03f, Cap = 0.9f, FoamJ = 0.6f, FoamMin = 0.3f, CapAt = 0.25f, Density = 0.8f, Vary = 0.35f, Boost = 0.8f;
+    public static float Lit = 1f, Mirror = 1f, Glint = 2.2f, GlintW = 0.03f, Cap = 0.45f, FoamJ = 0.6f, FoamMin = 0.3f, CapAt = 0.25f, Density = 0.35f, Vary = 0.35f, Boost = 0.8f;
     public static float ShoreIn = 1.5f, ShoreOut = 9f, Force = 0f, Step = 1f, Rate = 60f;
     public static int N = 64;
     public static bool Test = true, AutoStep = true;

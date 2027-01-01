@@ -1285,14 +1285,14 @@ internal static class Wet
     static readonly Color[] FW = new Color[MaxFilm * Slots];
     static Il2CppStructArray<UV2> _fu;
     static Il2CppStructArray<Color> _fw;
-    public static float SmearGain = 0.5f, Halo = 1.3f, HaloGain = 0.18f;
+    public static float SmearGain = 1f, Halo = 2.2f, HaloGain = 0.35f;
     static readonly float[] RingX = new float[MaxRings], RingZ = new float[MaxRings], RingT = new float[MaxRings];
     static int _rings;
     static float _ringDebt, _lastLights;
     public static float LightGain = 1f, StreakGain = 1f, RingGain = 1f, WinBright = 6f, LampBright = 5f, FireBright = 4f;
     public static bool GlowFlip, DebugSpot;
     public static int Mirrored;               // lights mirrored in the last frame (test)
-    static Color WinColour = new(1f, 0.42f, 0.13f), LampColour = new(1f, 0.5f, 0.18f), FireColour = new(1f, 0.36f, 0.08f);
+    static Color WinColour = new(1f, 0.35f, 0.1f), LampColour = new(1f, 0.43f, 0.15f), FireColour = new(1f, 0.29f, 0.06f);
     public static void Hue(float g, float b) { WinColour = new Color(1f, g, b); LampColour = new Color(1f, g + 0.08f, b + 0.05f); FireColour = new Color(1f, g - 0.06f, b * 0.6f); }
 
     static bool MakeGlow()
