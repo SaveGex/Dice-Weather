@@ -77,6 +77,7 @@ internal static class Thunder
     static Light _sheet;
     static HDAdditionalLightData _sheetHd;
     static float _sheetLevel;
+    public static float SheetNow => _sheetLevel;
     static readonly int ColorTint = Shader.PropertyToID("_ColorTint"), EmissionPalette = Shader.PropertyToID("_EmissionPalette"),
         EmissionTint = Shader.PropertyToID("_EmissionTint"), EmissionFactor = Shader.PropertyToID("_EmissionFactor");
 

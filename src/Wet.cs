@@ -703,6 +703,7 @@ internal static class Wet
             Put(FV, _fv, count * Slots); Put(FC, _fc, count * Slots);
             Send(_filmMesh, ref _filmSent, count, _fv, _fc, null, null);
             _filmGo.SetActive(count > 0);
+            Plugin.Try("wet ground lights layer", () => FilmLights(count));
             return;
         }
         _poolUsed = PoolPolys = count;
@@ -716,6 +717,7 @@ internal static class Wet
         Send(_skyMesh, ref _skySent, count, _sv, _sc, null, null);
         _poolGo.SetActive(count > 0);
         _skyGo.SetActive(count > 0);
+        Plugin.Try("puddle lights layer", () => LightLayer(count, reach));
         Reflect(Reflections && count > 0);
     }
 
@@ -1149,6 +1151,8 @@ internal static class Wet
         }
         Mirror(t, w);
         if (now) return;
+        float rough = Mathf.Clamp01((amp - 0.03f) / 0.22f);
+        Plugin.Try("puddle lights", () => Lights(t, rough));
         int nv = _poolUsed * Slots;
         Put(PN, _pn, nv);
         _poolMesh.SetNormals(_pn, 0, nv, Quiet);
@@ -1158,7 +1162,8 @@ internal static class Wet
 
     // The sky in the puddles: more of it the flatter they are seen (as water does), clouds drifting across it with the
     // wind, its colour by the hour and the weather; at the shallow edge it thins and the bottom shows through.
-    public static Color NightSky = new(0.07f, 0.11f, 0.2f), NightCloud = new(0.1f, 0.12f, 0.16f);
+    public static Color NightSky = new(0.016f, 0.022f, 0.038f), NightCloud = new(0.022f, 0.024f, 0.03f);
+    public static float EdgeSky = 0.8f;         // how much sky the shallowest edge of a puddle mirrors against its middle
 
     static void Mirror(float t, Vector3 wind)
     {
@@ -1176,9 +1181,17 @@ internal static class Wet
         float lit = Mathf.Lerp(1f, 0.07f, night) * (1f - 0.45f * storm);
         blue *= lit; puff *= lit;
         if (night > 0.5f) { blue = Color.Lerp(blue, NightSky, (night - 0.5f) * 2f); puff = Color.Lerp(puff, NightCloud, (night - 0.5f) * 2f); }
+        // Lightning lights the whole sky for a moment, and every puddle flashes with it.
+        float flash = Thunder.SheetNow;
+        foreach (var c in Thunder.Cells) if (c.Flash > 0f) flash = Mathf.Max(flash, c.Flash * 0.5f);
+        if (flash > 0.01f)
+        {
+            var fc = new Color(0.62f, 0.68f, 0.85f) * (flash * 1.6f);
+            blue += fc; puff += fc;
+        }
         // Water mirrors little of the sky seen from above and much of it seen flat (Fresnel); a little more than true,
         // so the sky reads in it. At night a faint moonlit sheen, so puddles are not black holes in the ground.
-        float cover = SkyCover, moon = night * 0.08f;
+        float cover = SkyCover, moon = night * 0.05f;
         // How much of the sky is cloud: a few puffs on a clear day, most of it under a storm.
         float covered = Mathf.Clamp01(0.08f + 0.85f * cloud);
         float edge0 = 1f - covered, ox = -wind.x * t * 0.6f, oz = -wind.z * t * 0.6f;
@@ -1209,7 +1222,7 @@ internal static class Wet
                 float depth = Mathf.Clamp01(PDep[i] * 4f);
                 // How much sky (w), and over the ground's own colour how much darker the deeper (dark): drawn as
                 // under * (1 - w) * (1 - dark) + sky * w (the layer's alpha is squared by its shader).
-                float w = Mathf.Clamp01((f + moon) * (0.45f + 0.55f * depth) * cover);
+                float w = Mathf.Clamp01((f + moon) * (EdgeSky + (1f - EdgeSky) * depth) * cover);
                 float dark = PaperBody ? DeepDark * Mathf.SmoothStep(0f, 1f, PDep[i]) : 0f;
                 float a2 = 1f - (1f - w) * (1f - dark), a = Mathf.Sqrt(a2);
                 float glint = 0f;
@@ -1226,12 +1239,508 @@ internal static class Wet
         }
     }
 
+    // ---- lights mirrored in the puddles ----
+    // The windows, lamps, lanterns and fires show in the puddles as in a mirror: each light's image across the water,
+    // where the camera sees it (on the ray to the light's mirror image below the surface). The images are drawn, as
+    // windows with their frames and as round lamps, into a texture lying flat over the ground in view, and a layer on
+    // the puddles' own shapes shows that texture: so a reflection ends exactly at the puddle's edge and nowhere else.
+    // Still water holds the light's sharp image; ruffled by the wind or rain it breaks into a flickering streak that
+    // runs toward the viewer, as lights on rippled water do. While it rains, rings spread from the drops.
+    const int GlowRes = 2048, MaxSprites = 4096, Cell0 = 128, MaxRings = 600;
+    static RenderTexture _glowRt;
+    static Material _glowMat, _spriteMat;
+    static Texture2D _atlas;
+    static Mesh _spriteMesh, _lightMesh;
+    static GameObject _lightGo;
+    static CommandBuffer _cb;
+    static bool _glowBroken;
+    static float _gx0, _gz0, _gSize = 1f;
+    static readonly UV2[] LU = new UV2[MaxPool * Slots];
+    static Il2CppStructArray<UV2> _lu;
+    static Il2CppStructArray<Color> _lc;
+    static int _lightSent, _quads, _quadsSent;
+    static readonly UV3[] QV = new UV3[MaxSprites * 4];
+    static readonly UV2[] QU = new UV2[MaxSprites * 4];
+    static readonly Color[] QC = new Color[MaxSprites * 4];
+    static Il2CppStructArray<UV3> _qv;
+    static Il2CppStructArray<UV2> _qu;
+    static Il2CppStructArray<Color> _qc;
+    static readonly List<(Vector3 At, float Power)> Points = new();
+    // The wet ground mirrors too, but blurred: each light a long soft smear toward the viewer, in a second, coarser
+    // texture that the wet ground's own layer shows, as much as it is wet.
+    const int SmearRes = 512;
+    static RenderTexture _smearRt;
+    static Material _smearMat, _filmLightMat;
+    static Mesh _smearMesh, _filmLightMesh;
+    static GameObject _filmLightGo;
+    static readonly UV3[] MV = new UV3[MaxSprites * 4];
+    static readonly UV2[] MU = new UV2[MaxSprites * 4];
+    static readonly Color[] MC = new Color[MaxSprites * 4];
+    static Il2CppStructArray<UV3> _mv;
+    static Il2CppStructArray<UV2> _mu;
+    static Il2CppStructArray<Color> _mc;
+    static int _smears, _smearsSent, _filmLightSent;
+    static bool _toSmear;
+    static readonly UV2[] FU = new UV2[MaxFilm * Slots];
+    static readonly Color[] FW = new Color[MaxFilm * Slots];
+    static Il2CppStructArray<UV2> _fu;
+    static Il2CppStructArray<Color> _fw;
+    public static float SmearGain = 0.5f;
+    static readonly float[] RingX = new float[MaxRings], RingZ = new float[MaxRings], RingT = new float[MaxRings];
+    static int _rings;
+    static float _ringDebt, _lastLights;
+    public static float LightGain = 1f, StreakGain = 1f, RingGain = 1f, WinBright = 6f, LampBright = 5f, FireBright = 4f;
+    public static bool GlowFlip, DebugSpot;
+    public static int Mirrored;               // lights mirrored in the last frame (test)
+    static readonly Color WinColour = new(1f, 0.62f, 0.3f), LampColour = new(1f, 0.58f, 0.26f), FireColour = new(1f, 0.46f, 0.16f);
+
+    static bool MakeGlow()
+    {
+        if (_glowBroken) return false;
+        if (_lightGo != null) return true;
+        var mist = Tube.Mat();
+        if (mist == null) { _glowBroken = true; return false; }
+        _glowRt = new RenderTexture(GlowRes, GlowRes, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear) { name = "dice-weather-puddle-lights", useMipMap = false, autoGenerateMips = false };
+        _glowRt.hideFlags = HideFlags.HideAndDontSave;
+        _glowRt.wrapMode = TextureWrapMode.Clamp;
+        _glowRt.filterMode = FilterMode.Bilinear;
+        if (!_glowRt.Create()) { Object.Destroy(_glowRt); _glowRt = null; _glowBroken = true; return false; }
+        _atlas = Atlas();
+        _spriteMat = new Material(mist) { name = "dice-weather-puddle-light-sprites" };
+        _spriteMat.hideFlags = HideFlags.HideAndDontSave;
+        _spriteMat.SetTexture("_MainTex", _atlas);
+        // After the sky in the puddles (2990): the texture's alpha is nought, so this layer only adds light.
+        _glowMat = new Material(mist) { name = "dice-weather-puddle-lights", renderQueue = 2991 };
+        _glowMat.hideFlags = HideFlags.HideAndDontSave;
+        _glowMat.SetTexture("_MainTex", _glowRt);
+        _lightGo = Surface("dice-weather-puddle-lights", _glowMat, out _lightMesh, false);
+        _lu = new Il2CppStructArray<UV2>(MaxPool * Slots);
+        var white = new Color[MaxPool * Slots];
+        for (int i = 0; i < white.Length; i++) white[i] = Color.white;
+        _lc = new Il2CppStructArray<Color>(MaxPool * Slots);
+        Put(white, _lc, white.Length);
+        _spriteMesh = new Mesh { name = "dice-weather-puddle-light-sprites", indexFormat = IndexFormat.UInt32 };
+        _spriteMesh.hideFlags = HideFlags.HideAndDontSave;
+        _spriteMesh.MarkDynamic();
+        _spriteMesh.bounds = new Bounds(UV3.zero, UV3.one * 10f);
+        _qv = new Il2CppStructArray<UV3>(MaxSprites * 4); _qu = new Il2CppStructArray<UV2>(MaxSprites * 4); _qc = new Il2CppStructArray<Color>(MaxSprites * 4);
+        _cb = new CommandBuffer { name = "dice-weather-puddle-lights" };
+        _lightSent = _quadsSent = 0;
+        _smearRt = new RenderTexture(SmearRes, SmearRes, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear) { name = "dice-weather-wet-ground-lights", useMipMap = false, autoGenerateMips = false };
+        _smearRt.hideFlags = HideFlags.HideAndDontSave;
+        _smearRt.wrapMode = TextureWrapMode.Clamp;
+        _smearRt.filterMode = FilterMode.Bilinear;
+        _smearRt.Create();
+        _filmLightMat = new Material(mist) { name = "dice-weather-wet-ground-lights", renderQueue = 2991 };
+        _filmLightMat.hideFlags = HideFlags.HideAndDontSave;
+        _filmLightMat.SetTexture("_MainTex", _smearRt);
+        _filmLightGo = Surface("dice-weather-wet-ground-lights", _filmLightMat, out _filmLightMesh, false);
+        _fu = new Il2CppStructArray<UV2>(MaxFilm * Slots);
+        _fw = new Il2CppStructArray<Color>(MaxFilm * Slots);
+        _smearMesh = new Mesh { name = "dice-weather-wet-ground-light-sprites", indexFormat = IndexFormat.UInt32 };
+        _smearMesh.hideFlags = HideFlags.HideAndDontSave;
+        _smearMesh.MarkDynamic();
+        _smearMesh.bounds = new Bounds(UV3.zero, UV3.one * 10f);
+        _mv = new Il2CppStructArray<UV3>(MaxSprites * 4); _mu = new Il2CppStructArray<UV2>(MaxSprites * 4); _mc = new Il2CppStructArray<Color>(MaxSprites * 4);
+        _smearsSent = _filmLightSent = 0;
+        return true;
+    }
+
+    static void DropGlow()
+    {
+        if (_lightGo != null) Object.Destroy(_lightGo);
+        if (_lightMesh != null) Object.Destroy(_lightMesh);
+        if (_spriteMesh != null) Object.Destroy(_spriteMesh);
+        if (_glowMat != null) Object.Destroy(_glowMat);
+        if (_spriteMat != null) Object.Destroy(_spriteMat);
+        if (_atlas != null) Object.Destroy(_atlas);
+        if (_glowRt != null) { _glowRt.Release(); Object.Destroy(_glowRt); }
+        _cb?.Release();
+        if (_filmLightGo != null) Object.Destroy(_filmLightGo);
+        if (_filmLightMesh != null) Object.Destroy(_filmLightMesh);
+        if (_smearMesh != null) Object.Destroy(_smearMesh);
+        if (_filmLightMat != null) Object.Destroy(_filmLightMat);
+        if (_smearRt != null) { _smearRt.Release(); Object.Destroy(_smearRt); }
+        _filmLightGo = null; _filmLightMesh = _smearMesh = null; _filmLightMat = null; _smearRt = null;
+        _smearsSent = _filmLightSent = 0;
+        _lightGo = null; _lightMesh = _spriteMesh = null; _glowMat = _spriteMat = null; _atlas = null; _glowRt = null; _cb = null;
+        _lightSent = _quadsSent = 0;
+        _rings = 0;
+    }
+
+    // Four shapes side by side, white on nothing (alpha nought, so they only add light): a window with its cross of
+    // bars, a round glow, a streak, a ring.
+    static Texture2D Atlas()
+    {
+        const int N = Cell0;
+        var tex = new Texture2D(N * 4, N, TextureFormat.RGBAHalf, false, true) { name = "dice-weather-puddle-light-shapes", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+        tex.hideFlags = HideFlags.HideAndDontSave;
+        var px = new Color[N * 4 * N];
+        static float S(float a, float b, float x) { float t = Mathf.Clamp01((x - a) / (b - a)); return t * t * (3f - 2f * t); }
+        for (int y = 0; y < N; y++)
+            for (int x = 0; x < N; x++)
+            {
+                float u = (x + 0.5f) / N, v = (y + 0.5f) / N, cu = u * 2f - 1f, cv = v * 2f - 1f, r = Mathf.Sqrt(cu * cu + cv * cv);
+                // The window: lit panes inside a soft rim, a dark cross of bars, a faint glow round it.
+                float edge = Mathf.Min(Mathf.Min(u, 1f - u), Mathf.Min(v, 1f - v));
+                float pane = S(0.1f, 0.16f, edge);
+                float bars = S(0.02f, 0.045f, Mathf.Abs(u - 0.5f)) * S(0.02f, 0.045f, Mathf.Abs(v - 0.5f));
+                float win = pane * (0.2f + 0.8f * bars) + 0.12f * S(0f, 0.1f, edge) * (1f - pane);
+                float glow = (Mathf.Exp(-r * r * 14f) + 0.22f * Mathf.Exp(-r * r * 3.5f)) * (1f - S(0.8f, 1f, r));
+                float streak = Mathf.Exp(-cu * cu * 9f) * (1f - S(0.55f, 1f, Mathf.Abs(cv))) * (1f - S(0.85f, 1f, Mathf.Abs(cu)));
+                float ring = Mathf.Exp(-(r - 0.78f) * (r - 0.78f) / 0.006f) * (1f - S(0.92f, 1f, r));
+                px[y * N * 4 + x] = new Color(win, win, win, 0f);
+                px[y * N * 4 + N + x] = new Color(glow, glow, glow, 0f);
+                px[y * N * 4 + 2 * N + x] = new Color(streak, streak, streak, 0f);
+                px[y * N * 4 + 3 * N + x] = new Color(ring, ring, ring, 0f);
+            }
+        tex.SetPixels(px);
+        tex.Apply(false);
+        return tex;
+    }
+
+    // In Draw: the ground the texture covers (the puddles drawn, snapped to its texels) and the layer that shows it.
+    // On the wet ground's turn in Draw: the layer over it that shows the smears, as much as the ground is wet.
+    static void FilmLights(int count)
+    {
+        if (!MakeGlow() || _gSize <= 1f) return;
+        int nv = count * Slots;
+        float inv = 1f / _gSize;
+        for (int i = 0; i < nv; i++)
+        {
+            FU[i].x = (FV[i].x - _gx0) * inv; FU[i].y = (FV[i].z - _gz0) * inv;
+            float w = FC[i].a * FC[i].a * 3f;
+            FW[i].r = FW[i].g = FW[i].b = w > 1f ? 1f : w; FW[i].a = 1f;
+        }
+        Put(FU, _fu, nv); Put(FW, _fw, nv);
+        Send(_filmLightMesh, ref _filmLightSent, count, _fv, _fw, _fu, null);
+        if (count == 0 && _filmLightGo.activeSelf) _filmLightGo.SetActive(false);
+    }
+
+    static void Smears()
+    {
+        if (_smears == 0 || _filmUsed == 0) { if (_filmLightGo.activeSelf) _filmLightGo.SetActive(false); return; }
+        int nq = _smears * 4;
+        Put(MV, _mv, nq); Put(MU, _mu, nq); Put(MC, _mc, nq);
+        if (nq < _smearsSent) _smearMesh.SetTriangles(Tris(), 0, _smears * 6, 0, false, 0);
+        _smearMesh.SetVertices(_mv, 0, nq, Quiet);
+        _smearMesh.SetUVs(0, _mu, 0, nq, Quiet);
+        _smearMesh.SetColors(_mc, 0, nq, Quiet);
+        if (nq >= _smearsSent) _smearMesh.SetTriangles(Tris(), 0, _smears * 6, 0, false, 0);
+        _smearsSent = nq;
+        _cb.Clear();
+        _cb.SetRenderTarget(new RenderTargetIdentifier(_smearRt));
+        _cb.ClearRenderTarget(false, true, new Color(0f, 0f, 0f, 0f));
+        _cb.SetViewProjectionMatrices(Matrix4x4.identity, Matrix4x4.identity);
+        _cb.DrawMesh(_smearMesh, Matrix4x4.identity, _spriteMat, 0, 0);
+        Graphics.ExecuteCommandBuffer(_cb);
+        if (!_filmLightGo.activeSelf) _filmLightGo.SetActive(true);
+    }
+
+    static void LightLayer(int count, float reach)
+    {
+        if (!MakeGlow()) return;
+        var f = View.Focus;
+        float size = 2f * reach, snap = size / GlowRes * 8f;
+        _gSize = size;
+        _gx0 = Mathf.Floor((f.x - reach) / snap) * snap;
+        _gz0 = Mathf.Floor((f.z - reach) / snap) * snap;
+        int nv = count * Slots;
+        float inv = 1f / size;
+        for (int i = 0; i < nv; i++) { LU[i].x = (SV[i].x - _gx0) * inv; LU[i].y = (SV[i].z - _gz0) * inv; }
+        Put(LU, _lu, nv);
+        Send(_lightMesh, ref _lightSent, count, _sv, _lc, _lu, null);
+        if (count == 0 && _lightGo.activeSelf) _lightGo.SetActive(false);
+    }
+
+    // Where the camera sees, in still water at height h, the image of the point p: on the ray to p's mirror image.
+    static bool Image(Vector3 eye, Vector3 p, float h, out float x, out float z)
+    {
+        float above = eye.y - h, up = p.y - h;
+        x = z = 0f;
+        if (above <= 0.05f || up < -0.02f) return false;
+        float k = above / (above + Mathf.Max(0f, up));
+        x = eye.x + (p.x - eye.x) * k; z = eye.z + (p.z - eye.z) * k;
+        return true;
+    }
+
+    // The water's surface at a point: its height and how deep it is (false: no ground of an island's there).
+    static bool WaterAt(float x, float z, out float level, out float depth)
+    {
+        level = depth = 0f;
+        foreach (var s in Isles)
+        {
+            if (!s.Ready) continue;
+            int cx = (int)((x - s.Ox) / Cell), cz = (int)((z - s.Oz) / Cell);
+            if (cx < 0 || cz < 0 || cx >= s.Nx || cz >= s.Nz) continue;
+            int i = cz * s.Nx + cx;
+            if (s.Kind[i] != 0) return false;
+            depth = s.W[i];
+            level = Level(s, i, depth, false);
+            return true;
+        }
+        return false;
+    }
+
+    // Is there a puddle anywhere along the reflection (from a little beyond it to the end of its streak)?
+    static bool AnyWater(float x, float z, float dx, float dz, float len)
+    {
+        for (int k = -1; k <= 4; k++)
+        {
+            float u = k / 4f * len;
+            if (WaterAt(x + dx * u, z + dz * u, out _, out float d) && d > PoolAt) return true;
+        }
+        return false;
+    }
+
+    static float Hash(int a)
+    {
+        uint h = (uint)a * 2654435761u;
+        h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+        return (h & 0xFFFFFF) / 16777216f;
+    }
+
+    static void Quad(float ax, float az, float bx, float bz, float cx, float cz, float dx, float dz, int cell, Color c)
+    {
+        var QV = _toSmear ? MV : Wet.QV;
+        var QU = _toSmear ? MU : Wet.QU;
+        var QC = _toSmear ? MC : Wet.QC;
+        if ((_toSmear ? _smears : _quads) >= MaxSprites) return;
+        int b = (_toSmear ? _smears : _quads) * 4;
+        float inv = 2f / _gSize, fl = GlowFlip ? -1f : 1f;
+        QV[b].x = (ax - _gx0) * inv - 1f; QV[b].y = ((az - _gz0) * inv - 1f) * fl; QV[b].z = 0.5f;
+        QV[b + 1].x = (bx - _gx0) * inv - 1f; QV[b + 1].y = ((bz - _gz0) * inv - 1f) * fl; QV[b + 1].z = 0.5f;
+        QV[b + 2].x = (cx - _gx0) * inv - 1f; QV[b + 2].y = ((cz - _gz0) * inv - 1f) * fl; QV[b + 2].z = 0.5f;
+        QV[b + 3].x = (dx - _gx0) * inv - 1f; QV[b + 3].y = ((dz - _gz0) * inv - 1f) * fl; QV[b + 3].z = 0.5f;
+        float u0 = (cell * Cell0 + 1f) / (Cell0 * 4f), u1 = ((cell + 1) * Cell0 - 1f) / (Cell0 * 4f), v0 = 1f / Cell0, v1 = 1f - 1f / Cell0;
+        QU[b].x = u0; QU[b].y = v0; QU[b + 1].x = u1; QU[b + 1].y = v0; QU[b + 2].x = u1; QU[b + 2].y = v1; QU[b + 3].x = u0; QU[b + 3].y = v1;
+        QC[b] = c; QC[b + 1] = c; QC[b + 2] = c; QC[b + 3] = c;
+        if (_toSmear) _smears++; else _quads++;
+    }
+
+    // A shape centred at (x, z), half its length along (ax, az) and half its width across.
+    static void Sprite(float x, float z, float ax, float az, float half, float wide, int cell, Color c)
+    {
+        float lx = ax * half, lz = az * half, wx = -az * wide, wz = ax * wide;
+        Quad(x - lx - wx, z - lz - wz, x - lx + wx, z - lz + wz, x + lx + wx, z + lz + wz, x + lx - wx, z + lz - wz, cell, c);
+    }
+
+    // How strongly water mirrors, seen from the eye at this point: a little straight down, much more seen flat (more
+    // than true water, which mirrors only a few hundredths: the lights here are far less bright than real ones).
+    static float Reflectance(Vector3 eye, float x, float h, float z)
+    {
+        float vx = x - eye.x, vy = h - eye.y, vz = z - eye.z;
+        float cos = -vy / Mathf.Sqrt(vx * vx + vy * vy + vz * vz);
+        float g = 1f - Mathf.Clamp01(cos);
+        return 0.16f + 0.84f * g * g * g;
+    }
+
+    // One light's image: a sharp copy in still water, a broken streak toward the viewer in ruffled water. size: how
+    // big the light is; win: draw it as a window (its four corners given), else as a round lamp.
+    static void Mirror1(Vector3 eye, Vector3 at, float h, float size, Color c, float rough, int seed, bool win, Vector3 right)
+    {
+        if (!Image(eye, at, h, out float px, out float pz)) return;
+        float tx = eye.x - px, tz = eye.z - pz, tl = Mathf.Sqrt(tx * tx + tz * tz);
+        if (tl < 1e-3f) { tx = 0f; tz = 1f; } else { tx /= tl; tz /= tl; }
+        // The streak: longer the rougher the water, and the higher the light (its image is farther under the water).
+        float rise = Mathf.Clamp(at.y - h, 0.05f, 3f);
+        float len = size * 0.8f + rough * (0.25f + rise * 0.7f);
+        c *= Reflectance(eye, px, h, pz) * LightGain;
+        if (SmearGain > 0f)
+        {
+            // On wet ground (rough, so always blurred): a soft glow and a long smear toward the viewer.
+            float sl = 0.5f + rise * 0.9f + size;
+            _toSmear = true;
+            Sprite(px + tx * sl * 0.35f, pz + tz * sl * 0.35f, tx, tz, sl * 0.8f, 0.18f + size * 0.9f, 2, c * (0.5f * SmearGain));
+            Sprite(px, pz, tx, tz, 0.35f + size * 1.5f, 0.35f + size * 1.5f, 1, c * (0.35f * SmearGain));
+            _toSmear = false;
+        }
+        if (!AnyWater(px, pz, tx, tz, len)) return;
+        Mirrored++;
+        float calm = 1f - 0.8f * rough;
+        if (win)
+        {
+            // The four corners of the window mirrored.
+            float hw = size * 0.5f;
+            var up = new Vector3(0f, hw, 0f);
+            var r = right * hw;
+            if (Image(eye, at - r - up, h, out float ax, out float az) && Image(eye, at + r - up, h, out float bx, out float bz)
+                && Image(eye, at + r + up, h, out float cx, out float cz) && Image(eye, at - r + up, h, out float dx, out float dz))
+                Quad(ax, az, bx, bz, cx, cz, dx, dz, 0, c * calm);
+            Sprite(px, pz, tx, tz, size * 1.3f, size * 1.3f, 1, c * (0.18f * calm));
+        }
+        else
+        {
+            Sprite(px, pz, tx, tz, size, size, 1, c * calm);
+            Sprite(px, pz, tx, tz, size * 3.5f, size * 3.5f, 1, c * (0.12f * calm));
+        }
+        if (rough < 0.02f) return;
+        // Ruffled: the light breaks into short glints along the streak, each lasting a moment (the ripples running).
+        float sg = rough * StreakGain;
+        Sprite(px + tx * len * 0.3f, pz + tz * len * 0.3f, tx, tz, len * 0.75f, size * 0.45f, 2, c * (0.22f * sg));
+        int n = 2 + (int)(rough * 6f);
+        int beat = (int)(Time.time * 9f);
+        for (int k = 0; k < n; k++)
+        {
+            int key = seed * 131 + k * 7919 + (beat + k * 3) / 2;
+            float along = (Hash(key) * 1.35f - 0.35f) * len;
+            float l = len * (0.06f + 0.12f * Hash(key + 1)), w = size * (0.25f + 0.3f * Hash(key + 2));
+            float side = (Hash(key + 3) - 0.5f) * size * 0.5f;
+            Sprite(px + tx * along - tz * side, pz + tz * along + tx * side, tx, tz, l, w, 1, c * (sg * (0.35f + 0.65f * Hash(key + 4))));
+        }
+    }
+
+    static void Lights(float t, float rough)
+    {
+        if (_poolUsed == 0 || !MakeGlow()) return;
+        var cam = View.Cam;
+        if (cam == null) return;
+        Vector3 eye = cam.transform.position;
+        _quads = 0;
+        _smears = 0;
+        Mirrored = 0;
+        float night = Night.Level;
+        if (night > 0.02f)
+        {
+            int seed = 0;
+            foreach (var w in Night.Shines)
+            {
+                seed++;
+                var col = (w.Lamp ? LampColour * LampBright : WinColour * WinBright) * (w.Glow * night);
+                var flat = new Vector3(w.Normal.x, 0f, w.Normal.z);
+                float fl = flat.magnitude;
+                if (w.Lamp || fl < 0.3f)
+                {
+                    if (!WaterAt(w.Pos.x, w.Pos.z, out float lh, out _)) continue;
+                    if (WaterAt(w.Pos.x + (eye.x - w.Pos.x) * 0.1f, w.Pos.z + (eye.z - w.Pos.z) * 0.1f, out float l2, out _)) lh = l2;
+                    Mirror1(eye, w.Pos, lh, Mathf.Max(0.05f, w.Size * 0.6f), col, rough, seed, false, Vector3.zero);
+                    continue;
+                }
+                flat /= fl;
+                // The water's height: first the ground just before the window, then where its image falls.
+                if (!WaterAt(w.Pos.x + flat.x * 0.4f, w.Pos.z + flat.z * 0.4f, out float h, out _)) continue;
+                if (!Image(eye, w.Pos, h, out float ix, out float iz)) continue;
+                if (WaterAt(ix, iz, out float h2, out _)) h = h2; else continue;
+                // Seen from the water there, the window must face it.
+                if ((ix - w.Pos.x) * w.Normal.x + (h - w.Pos.y) * w.Normal.y + (iz - w.Pos.z) * w.Normal.z <= 0f) continue;
+                var right = new Vector3(flat.z, 0f, -flat.x);
+                Mirror1(eye, w.Pos, h, Mathf.Clamp(w.Size, 0.05f, 0.8f), col, rough, seed, true, right);
+            }
+            Points.Clear();
+            Night.LanternsLit(Points);
+            foreach (var (at, power) in Points)
+            {
+                seed++;
+                if (!WaterAt(at.x, at.z, out float h, out _)) continue;
+                if (Image(eye, at, h, out float ix, out float iz) && WaterAt(ix, iz, out float h2, out _)) h = h2;
+                Mirror1(eye, at, h, 0.045f, LampColour * (LampBright * 0.7f * power * night), rough, seed, false, Vector3.zero);
+            }
+        }
+        if (Fires.Burning > 0 || night > 0.02f)
+        {
+            Points.Clear();
+            Fires.Glows(Points);
+            int seed = 5000;
+            foreach (var (at, power) in Points)
+            {
+                seed++;
+                if (!WaterAt(at.x, at.z, out float h, out _) && !WaterAt(at.x + (eye.x - at.x) * 0.15f, at.z + (eye.z - at.z) * 0.15f, out h, out _)) continue;
+                if (Image(eye, at, h, out float ix, out float iz) && WaterAt(ix, iz, out float h2, out _)) h = h2;
+                Mirror1(eye, at, h, Mathf.Clamp(0.12f + power * 0.15f, 0.12f, 0.35f), FireColour * (FireBright * power * (0.35f + 0.65f * night)), Mathf.Max(rough, 0.25f), seed, false, Vector3.zero);
+            }
+        }
+        Rings(t, eye);
+        if (DebugSpot)
+        {
+            // Test: an orange window three units ahead of the middle of the view, a green spot three to its right.
+            var f = View.Focus;
+            var fw = cam.transform.forward; fw.y = 0f; fw = fw.normalized;
+            Sprite(f.x + fw.x * 3f, f.z + fw.z * 3f, fw.x, fw.z, 0.6f, 0.6f, 0, new Color(4f, 2f, 1f, 1f));
+            Sprite(f.x + fw.z * 3f, f.z - fw.x * 3f, fw.x, fw.z, 0.4f, 0.4f, 1, new Color(1f, 4f, 1f, 1f));
+        }
+        Smears();
+        if (_quads == 0) { if (_lightGo.activeSelf) _lightGo.SetActive(false); return; }
+        int nq = _quads * 4;
+        Put(QV, _qv, nq); Put(QU, _qu, nq); Put(QC, _qc, nq);
+        if (nq < _quadsSent) SpriteTris();
+        _spriteMesh.SetVertices(_qv, 0, nq, Quiet);
+        _spriteMesh.SetUVs(0, _qu, 0, nq, Quiet);
+        _spriteMesh.SetColors(_qc, 0, nq, Quiet);
+        if (nq >= _quadsSent) SpriteTris();
+        _quadsSent = nq;
+        _cb.Clear();
+        _cb.SetRenderTarget(new RenderTargetIdentifier(_glowRt));
+        _cb.ClearRenderTarget(false, true, new Color(0f, 0f, 0f, 0f));
+        _cb.SetViewProjectionMatrices(Matrix4x4.identity, Matrix4x4.identity);
+        _cb.DrawMesh(_spriteMesh, Matrix4x4.identity, _spriteMat, 0, 0);
+        Graphics.ExecuteCommandBuffer(_cb);
+        if (!_lightGo.activeSelf) _lightGo.SetActive(true);
+    }
+
+    static Il2CppStructArray<int> _qtris;
+    static Il2CppStructArray<int> Tris()
+    {
+        if (_qtris == null)
+        {
+            var tris = new int[MaxSprites * 6];
+            for (int q = 0; q < MaxSprites; q++) { int b = q * 4, o = q * 6; tris[o] = b; tris[o + 1] = b + 1; tris[o + 2] = b + 2; tris[o + 3] = b; tris[o + 4] = b + 2; tris[o + 5] = b + 3; }
+            _qtris = new Il2CppStructArray<int>(tris);
+        }
+        return _qtris;
+    }
+    static void SpriteTris() => _spriteMesh.SetTriangles(Tris(), 0, _quads * 6, 0, false, 0);
+
+    // Rain on the puddles: each drop that falls into one sends out a ring, there and gone in half a second.
+    static void Rings(float t, Vector3 eye)
+    {
+        float dt = Mathf.Clamp(t - _lastLights, 0f, 0.1f);
+        _lastLights = t;
+        float rain = Storm.Raining;
+        const float Life = 0.55f;
+        int keep = 0;
+        for (int k = 0; k < _rings; k++)
+            if (t - RingT[k] < Life) { RingX[keep] = RingX[k]; RingZ[keep] = RingZ[k]; RingT[keep] = RingT[k]; keep++; }
+        _rings = keep;
+        if (rain > 0.03f && _poolUsed > 0)
+        {
+            // As many as the rain is heavy, for as much water as is in view.
+            _ringDebt += dt * rain * Mathf.Min(_poolUsed, 4000) * 0.12f;
+            while (_ringDebt >= 1f && _rings < MaxRings)
+            {
+                _ringDebt -= 1f;
+                int p = R.Next(_poolUsed), n = PolyN[p];
+                if (n < 3) continue;
+                int b = p * Slots;
+                float a = Rnd, c = Rnd * (1f - a);
+                int i1 = b + 1 + R.Next(n - 2);
+                RingX[_rings] = PV[b].x + (PV[i1].x - PV[b].x) * a + (PV[i1 + 1].x - PV[b].x) * c;
+                RingZ[_rings] = PV[b].z + (PV[i1].z - PV[b].z) * a + (PV[i1 + 1].z - PV[b].z) * c;
+                RingT[_rings] = t - Rnd * 0.03f;
+                _rings++;
+            }
+            if (_ringDebt > 1f) _ringDebt = 1f;
+        }
+        if (_rings == 0) return;
+        // A ring shows by the sky it mirrors: grey by day, faint at night (and lit up by lightning).
+        float night = Day.NightLevel, flash = Thunder.SheetNow;
+        var col = Color.Lerp(new Color(0.42f, 0.45f, 0.5f), new Color(0.025f, 0.03f, 0.04f), night) * (1f - 0.35f * Sky.StormLevel) + new Color(0.5f, 0.55f, 0.7f) * flash;
+        col *= RingGain;
+        for (int k = 0; k < _rings; k++)
+        {
+            float age = (t - RingT[k]) / Life;
+            float rad = 0.018f + age * 0.11f, fade = (1f - age) * (1f - age);
+            Sprite(RingX[k], RingZ[k], 1f, 0f, rad, rad, 3, col * fade);
+        }
+    }
+
     static void Hide()
     {
         Reflect(false);
         if (_filmGo != null && _filmGo.activeSelf) _filmGo.SetActive(false);
         if (_poolGo != null && _poolGo.activeSelf) _poolGo.SetActive(false);
         if (_skyGo != null && _skyGo.activeSelf) _skyGo.SetActive(false);
+        if (_lightGo != null && _lightGo.activeSelf) _lightGo.SetActive(false);
+        if (_filmLightGo != null && _filmLightGo.activeSelf) _filmLightGo.SetActive(false);
         _filmUsed = _poolUsed = 0;
         FilmPolys = PoolPolys = 0;
     }
@@ -1297,6 +1806,7 @@ internal static class Wet
         if (_poolMat != null) Object.Destroy(_poolMat);
         if (_tint != null) Object.Destroy(_tint);
         _filmGo = _poolGo = null; _filmMesh = _poolMesh = null; _poolMat = null; _tint = null;
+        DropGlow();
         _paperSubs = 0; _papersDirty = _blocksDirty = true;
         _tintDirty = true;
         Reflect(false);
@@ -1305,10 +1815,11 @@ internal static class Wet
     }
 
     // Test: pour this much water (depth) onto the ground round the view.
-    public static void Soak(float depth)
+    public static void Soak(float depth, float radius = 12f, float atX = float.NaN, float atZ = float.NaN)
     {
         Sync(Time.time);
         var f = View.Focus;
+        if (!float.IsNaN(atX)) { f.x = atX; f.z = atZ; }
         foreach (var s in Isles)
             for (int z = 0; z < s.Nz; z++)
                 for (int x = 0; x < s.Nx; x++)
@@ -1316,7 +1827,7 @@ internal static class Wet
                     int i = z * s.Nx + x;
                     if (s.Kind[i] != 0) continue;
                     float dx = s.Ox + (x + 0.5f) * Cell - f.x, dz = s.Oz + (z + 0.5f) * Cell - f.z;
-                    if (dx * dx + dz * dz > 12f * 12f) continue;
+                    if (dx * dx + dz * dz > radius * radius) continue;
                     s.W[i] += depth;
                     Wake(s, i);
                 }
@@ -1358,6 +1869,68 @@ internal static class Wet
     }
 
     static string Hex(Color c) => $"#{(int)(Mathf.Pow(c.r, 1f / 2.2f) * 255):X2}{(int)(Mathf.Pow(c.g, 1f / 2.2f) * 255):X2}{(int)(Mathf.Pow(c.b, 1f / 2.2f) * 255):X2}";
+
+    public static string GlowInfo()
+    {
+        // Test: the window nearest the middle of the view among those facing the camera, and a spot before it.
+        var f = View.Focus;
+        Vector3 best = f; float bd = float.MaxValue;
+        Vector3 eye = f + Vector3.up * 20f;
+        if (View.Cam != null) eye = View.Cam.transform.position;
+        foreach (var w in Night.Shines)
+        {
+            if (w.Lamp || Mathf.Abs(w.Normal.y) > 0.5f) continue;
+            var to = eye - w.Pos; to.y = 0f;
+            var flat = new Vector3(w.Normal.x, 0f, w.Normal.z).normalized;
+            if (Vector3.Dot(to.normalized, flat) < 0.6f) continue;
+            float d = (w.Pos.x - f.x) * (w.Pos.x - f.x) + (w.Pos.z - f.z) * (w.Pos.z - f.z);
+            if (d < bd) { bd = d; best = w.Pos + flat * 0.7f; }
+        }
+        return $"nearest window front at {best.x.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} {best.z.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}; " + GlowLine();
+    }
+    // Test: pours a puddle where the window nearest the middle of the view (of those facing the camera) shows in
+    // the water, and says where that is on the screen.
+    public static string GlowTest(float depth, float radius)
+    {
+        var cam = View.Cam;
+        if (cam == null) return "no camera";
+        Vector3 eye = cam.transform.position, f = View.Focus;
+        float bd = float.MaxValue; int pick = -1;
+        for (int k = 0; k < Night.Shines.Count; k++)
+        {
+            var w = Night.Shines[k];
+            if (w.Lamp || Mathf.Abs(w.Normal.y) > 0.5f) continue;
+            var to = eye - w.Pos; to.y = 0f;
+            var flat = new Vector3(w.Normal.x, 0f, w.Normal.z).normalized;
+            if (Vector3.Dot(to.normalized, flat) < 0.6f) continue;
+            float d = (w.Pos.x - f.x) * (w.Pos.x - f.x) + (w.Pos.z - f.z) * (w.Pos.z - f.z);
+            if (d < bd) { bd = d; pick = k; }
+        }
+        if (pick < 0) return "no window facing the camera";
+        // Puddles before every window near the view that faces the camera, too (some are hidden by trees).
+        int poured = 0;
+        foreach (var w2 in Night.Shines)
+        {
+            if (w2.Lamp || Mathf.Abs(w2.Normal.y) > 0.5f) continue;
+            if ((w2.Pos.x - f.x) * (w2.Pos.x - f.x) + (w2.Pos.z - f.z) * (w2.Pos.z - f.z) > 100f) continue;
+            var to2 = eye - w2.Pos; to2.y = 0f;
+            var fl2 = new Vector3(w2.Normal.x, 0f, w2.Normal.z).normalized;
+            if (Vector3.Dot(to2.normalized, fl2) < 0.3f) continue;
+            if (!WaterAt(w2.Pos.x + fl2.x * 0.4f, w2.Pos.z + fl2.z * 0.4f, out float h2, out _)) continue;
+            if (!Image(eye, w2.Pos, h2, out float jx, out float jz)) continue;
+            Soak(depth, radius * 0.7f, jx, jz);
+            poured++;
+        }
+        var win = Night.Shines[pick];
+        var fl = new Vector3(win.Normal.x, 0f, win.Normal.z).normalized;
+        if (!WaterAt(win.Pos.x + fl.x * 0.4f, win.Pos.z + fl.z * 0.4f, out float h, out _)) return "no ground before the window";
+        Image(eye, win.Pos, h, out float ix, out float iz);
+        Soak(depth, radius, ix, iz);
+        var sp = cam.WorldToScreenPoint(new Vector3(ix, h, iz));
+        return $"glow test: window at {win.Pos} size {win.Size:0.00}, its image at {ix:0.00} {iz:0.00}, on screen {sp.x:0} {Screen.height - sp.y:0}; puddles before {poured} windows";
+    }
+
+    static string GlowLine() => $"puddle lights: {Mirrored} lights mirrored, {_quads} shapes, {_rings} rings, texture {(_glowRt != null ? "made" : _glowBroken ? "broken" : "none")}, ground {_gx0:0.0} {_gz0:0.0} size {_gSize:0.0}; windows in view {Night.Shines.Count}; gain {LightGain} streak {StreakGain} ring {RingGain} win {WinBright} lamp {LampBright} fire {FireBright} flip {GlowFlip} edge sky {EdgeSky}";
 
     public static string Describe()
     {

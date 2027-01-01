@@ -33,6 +33,12 @@ internal static class Fires
     static float Rnd => (float)R.NextDouble();
     public static int Burning { get; private set; }
 
+    // The fires burning now: where, and how strongly (for the puddles to mirror).
+    public static void Glows(List<(Vector3 At, float Power)> into)
+    {
+        foreach (var b in Blazes) if (b.Fade > 0.02f) into.Add((b.At + new Vector3(0f, 0.2f, 0f), b.Heat * b.Fade * (1f + b.Flare * 0.5f)));
+    }
+
     public static void Frame(float dt, float t)
     {
         if (!Plugin.FireLight.Value) { if (Blazes.Count > 0) Restore(); return; }

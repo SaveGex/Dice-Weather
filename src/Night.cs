@@ -401,6 +401,7 @@ internal static class Night
         LitNow.Clear();
         foreach (var lamp in Lamps) if (lamp.Want && lamp.Key != NoKey) LitNow.Add(lamp.Key);
         _inView = _dim = 0;
+        Shines.Clear();
         for (int i = 0; i < Spots.Count; i++)
         {
             var s = Spots[i];
@@ -415,6 +416,7 @@ internal static class Night
             float glow = GlowNow(s);
             if (glow < 0.06f) { _dim++; continue; }
             GlowOf[s.Key] = glow;
+            Shines.Add(new Shine { Pos = s.Pos, Normal = s.Normal, Size = s.Size, Glow = Mathf.Min(glow, 1.2f), Lamp = s.Lamp });
             // Worth more: a bigger and brighter patch on the screen, nearer its middle. Toward the edges it counts for
             // less, so when there are more windows than lights it is the ones at the edges that go out (fading), and a
             // light that is on keeps its place against one about as good (no flicker between them).
@@ -462,6 +464,21 @@ internal static class Night
     }
 
     static readonly HashSet<long> Nearest = new();
+
+    // The windows and lamps glowing in view (whether or not a light of their own is on), for the puddles to mirror:
+    // filled each time the lights are picked.
+    public struct Shine { public Vector3 Pos, Normal; public float Size, Glow; public bool Lamp; }
+    public static readonly List<Shine> Shines = new();
+
+    // The lanterns alight now: where, and how much (for the puddles to mirror).
+    public static void LanternsLit(List<(Vector3 At, float Power)> into)
+    {
+        foreach (var l in Lanterns.Values)
+        {
+            if (l.Fade <= 0.02f || l.Go == null || l.L == null) continue;
+            into.Add((l.L.transform.position, l.Fade));
+        }
+    }
 
     // A window's light (a spot through the window's frame) or a lamp's (a torch, a lantern on a post: a point).
     static Lamp Make(bool point)
@@ -735,6 +752,7 @@ internal static class Night
         _appliedGlow = -1f;
         foreach (var l in Lamps) if (l.Go != null) Object.Destroy(l.Go);
         Lamps.Clear();
+        Shines.Clear();
         foreach (var l in Lanterns.Values) Drop(l);
         Lanterns.Clear();
     }
