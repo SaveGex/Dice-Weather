@@ -248,7 +248,7 @@ internal static class Commands
                         if (a.Length > 9) { Sun.ShadowRes = int.Parse(a[9], Inv); Sun.Restore(); }
                         Plugin.L.LogInfo(Sun.Describe());
                         break;
-                    case "soak": Wet.Soak(a.Length > 0 ? float.Parse(a[0], Inv) : 0.02f); break;
+                    case "soak": Wet.Soak(a.Length > 0 ? float.Parse(a[0], Inv) : 0.02f, a.Length > 1 ? float.Parse(a[1], Inv) : 12f, a.Length > 3 ? float.Parse(a[2], Inv) : float.NaN, a.Length > 3 ? float.Parse(a[3], Inv) : float.NaN); break;
                     case "wet":
                         // wet [GLOSS SKYCOVER FILMCOVER SSR SKYBOOST WETEDGE WETDEEP ROWMIX PAPER DEEPDARK GLINT] (-1 leaves one): tune the puddles and say
                         // how much water lies about (test).
@@ -265,6 +265,20 @@ internal static class Commands
                         if (a.Length > 10 && a[10] != "-1") Wet.Glint = float.Parse(a[10], Inv);
                         Plugin.L.LogInfo(Wet.Describe());
                         if (a.Length == 0) Plugin.L.LogInfo(Wet.Colours());
+                        break;
+                    case "glowtest": Plugin.L.LogInfo(Wet.GlowTest(a.Length > 0 ? float.Parse(a[0], Inv) : 0.012f, a.Length > 1 ? float.Parse(a[1], Inv) : 1.2f)); break;
+                    case "glow":
+                        // glow [GAIN STREAK RING WIN LAMP FIRE FLIP EDGESKY] (-1 leaves one): the lights mirrored in puddles (test).
+                        if (a.Length > 0 && a[0] != "-1") Wet.LightGain = float.Parse(a[0], Inv);
+                        if (a.Length > 1 && a[1] != "-1") Wet.StreakGain = float.Parse(a[1], Inv);
+                        if (a.Length > 2 && a[2] != "-1") Wet.RingGain = float.Parse(a[2], Inv);
+                        if (a.Length > 3 && a[3] != "-1") Wet.WinBright = float.Parse(a[3], Inv);
+                        if (a.Length > 4 && a[4] != "-1") Wet.LampBright = float.Parse(a[4], Inv);
+                        if (a.Length > 5 && a[5] != "-1") Wet.FireBright = float.Parse(a[5], Inv);
+                        if (a.Length > 6 && a[6] != "-1") Wet.GlowFlip = a[6] != "0";
+                        if (a.Length > 7 && a[7] != "-1") Wet.EdgeSky = float.Parse(a[7], Inv);
+                        if (a.Length > 8 && a[8] != "-1") Wet.DebugSpot = a[8] != "0";
+                        Plugin.L.LogInfo(Wet.GlowInfo());
                         break;
                     case "sway":
                         // sway HEIGHTCUT POWERCUT: how much a storm lowers the trees' wind height and bend power (test).
