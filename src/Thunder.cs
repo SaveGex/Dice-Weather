@@ -64,7 +64,8 @@ internal static class Thunder
     public const float CloudBase = 60f;
     public static float DarkHere { get; private set; }
     public static float RainHere { get; private set; }
-    public static bool NeedVolumetrics => _shafts > 0;
+    // The curtains of rain are drawn (see Shafts), not volumetric fog any more.
+    public static bool NeedVolumetrics => false;
     static int _shafts, _ids;
     static Mesh _puffMesh;
     static Material _cloudSrc, _waterSrc;
@@ -273,8 +274,8 @@ internal static class Thunder
                 Twister.Begin(c, centre + c.TwisterOff, Mathf.Clamp(c.Life * 0.82f - age, 20f, 60f));
             }
             Plugin.Try("thunderhead", () => Cloud(c, t, centre, grown, camY));
-            Plugin.Try("rain shaft", () => Shaft(c, t, centre));
         }
+        Plugin.Try("rain curtains", () => Shafts.Frame(t));
         SheetFrame(dt);
         Whitecaps(dt, t);
         Plugin.Try("storm sea", () => SeaFrame(dt, t));
@@ -415,44 +416,6 @@ internal static class Thunder
             float f = c.Flash > 0f ? c.Flash * (0.6f + 0.4f * Mathf.Sin(t * 60f)) * 3f : 0f;
             c.CloudMat.SetFloat(EmissionFactor, f);
         }
-    }
-
-    // ---- the curtain of rain ----
-
-    static void Shaft(Cell c, float t, Vector3 centre)
-    {
-        float r = c.Raining(t) * (0.5f + 0.5f * c.Power);
-        if (!Plugin.Rain.Value || r <= 0.01f || Sky.Winter)
-        {
-            if (c.Shaft != null && c.Shaft.gameObject.activeSelf) c.Shaft.gameObject.SetActive(false);
-            return;
-        }
-        _shafts++;
-        if (c.Shaft == null)
-        {
-            var go = new GameObject("dice-weather-rain-shaft");
-            go.SetActive(false);
-            Object.DontDestroyOnLoad(go);
-            c.Shaft = go.AddComponent<LocalVolumetricFog>();
-            var p0 = c.Shaft.parameters;
-            p0.albedo = new Color(0.56f, 0.6f, 0.67f);
-            p0.volumeMask = null;
-            p0.size = new Vector3(c.Radius * 1.5f, CloudBase + 1f, c.Radius * 1.5f);
-            p0.positiveFade = new Vector3(0.4f, 0.06f, 0.4f);
-            p0.negativeFade = new Vector3(0.4f, 0.03f, 0.4f);
-            p0.invertFade = false;
-            p0.distanceFadeStart = 9000f;
-            p0.distanceFadeEnd = 10000f;
-            p0.meanFreePath = 9999f;
-            c.Shaft.parameters = p0;
-        }
-        if (!Haze.VolumetricsOn) return;
-        var go2 = c.Shaft.gameObject;
-        go2.transform.position = new Vector3(centre.x, (CloudBase + 1f) * 0.5f - 0.5f, centre.z);
-        var p = c.Shaft.parameters;
-        p.meanFreePath = 1f / Mathf.Lerp(1f / 600f, 1f / 28f, r);
-        c.Shaft.parameters = p;
-        if (!go2.activeSelf) go2.SetActive(true);
     }
 
     // ---- rough sea while a storm is near ----
@@ -610,6 +573,7 @@ internal static class Thunder
         _seaK = 0f;
         DarkHere = RainHere = 0f;
         _shafts = 0;
+        Shafts.Clear();
         if (_sheetGo != null) Object.Destroy(_sheetGo);
         _sheetGo = null; _sheet = null; _sheetHd = null;
     }

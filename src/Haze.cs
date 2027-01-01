@@ -9,9 +9,10 @@ using Object = UnityEngine.Object;
 
 namespace Weather;
 
-// Fog: a low volumetric haze over the whole map (HDRP's own fog, through a volume of ours on top of the game's), and
-// banks of thicker fog that drift with the wind and roll over parts of the map, so an island may lie half hidden for a
-// while. How thick it may get is capped by FogMaxDensity in the config.
+// Fog: a low haze over the whole map (HDRP's own fog, through a volume of ours on top of the game's), and banks of
+// thicker fog that drift with the wind and roll over parts of the map, so an island may lie half hidden for a while.
+// The banks are a sheet lying on the sea and the low ground (see Mist), the same from close in or from high up; at
+// night a thinner one is the mist the lights glow in. How thick it may get is capped by FogMaxDensity in the config.
 internal static class Haze
 {
     public static float Amount { get; private set; }
@@ -20,12 +21,13 @@ internal static class Haze
     static Fog _fog;
     static LiftGammaGain _gain;
     static float _gloom, _flash;
-    static bool _high;
+    static bool _low;
     // A strike this strong (0..1) somewhere near the view.
     public static void Flash(float level) { if (Plugin.Clouds.Value) _flash = Mathf.Max(_flash, Mathf.Clamp01(level)); }
     public static float Gloom => _gloom;
-    static readonly List<(LocalVolumetricFog Fog, Vector3 Start, float Size)> Banks = new();
-    static Texture3D _mask;
+    public static float FlashLevel => _flash;
+    static readonly List<(Mist.Part Part, float Size)> Banks = new();
+    static readonly List<Mist.Part> Now = new();
     static int _bankRound = -1;
     // The game draws no volumetric fog; while the fog is on, the camera is allowed to.
     static bool _camChanged;
@@ -67,58 +69,17 @@ internal static class Haze
         _volume.sharedProfile = profile;
     }
 
-    // A soft lumpy cloud of fog in a 32x32x32 texture (what HDRP's local fog takes), fading out toward its edges.
+    // Test knobs of the old volumetric banks (kept so the test commands still parse).
     public static TextureFormat MaskFormat = TextureFormat.RGBA32;
     public static bool MaskMips;
     public static int MaskSize = 32;
-
-    public static void RemakeMask()
-    {
-        if (_mask != null) Object.Destroy(_mask);
-        _mask = null;
-        var m = Mask();
-        foreach (var (fog, _, _) in Banks)
-        {
-            if (fog == null) continue;
-            fog.gameObject.SetActive(false);
-            var p = fog.parameters;
-            p.volumeMask = m;
-            fog.parameters = p;
-            fog.gameObject.SetActive(true);
-        }
-        Plugin.L.LogInfo($"Fog mask {MaskFormat} {MaskSize} mips {MaskMips}: graphics format {m.graphicsFormat}.");
-    }
-
-    static Texture3D Mask()
-    {
-        if (_mask != null) return _mask;
-        int n = MaskSize;
-        var px = new Color[n * n * n];
-        for (int z = 0; z < n; z++)
-            for (int y = 0; y < n; y++)
-                for (int x = 0; x < n; x++)
-                {
-                    float fx = x / (float)n, fy = y / (float)n, fz = z / (float)n;
-                    float v = Noise.Perlin(fx * 4f + fy * 1.3f, fz * 4f) * 0.6f + Noise.Perlin(fx * 9f + 3.1f, fz * 9f + fy * 2.7f) * 0.4f;
-                    float edge = Mathf.Clamp01(Mathf.Min(Mathf.Min(fx, 1f - fx), Mathf.Min(fz, 1f - fz)) * 4f);
-                    float low = Mathf.Clamp01(1.2f - fy * 1.4f);          // thicker near the ground
-                    float d = Mathf.Clamp01((v - 0.35f) * 2.2f) * edge * low;
-                    px[(z * n + y) * n + x] = new Color(1f, 1f, 1f, d);   // white: the colour tints the fog, the alpha is its density
-                }
-        _mask = new Texture3D(n, n, n, MaskFormat, MaskMips) { wrapMode = TextureWrapMode.Repeat, name = "dice-weather-fog-mask" };
-        _mask.hideFlags = HideFlags.HideAndDontSave;
-        _mask.SetPixels(px);
-        _mask.Apply(MaskMips);
-        return _mask;
-    }
+    public static void RemakeMask() => Plugin.L.LogInfo("Fog banks are a sheet now: no mask to make.");
 
     // The banks of this round: a few, spread over the map, always the same for the same map and round. A bank is a
-    // cluster of soft boxes of fog, turned this way and that and overlapping, so its outline is ragged. (A density mask
-    // texture would do it in one box, but this HDRP leaves masks out unless they are in one exact format.)
+    // cluster of soft ovals, turned this way and that and overlapping, so its outline is ragged.
     static void PlaceBanks()
     {
         _bankRound = Sky.Round;
-        foreach (var b in Banks) if (b.Fog != null) Object.Destroy(b.Fog.gameObject);
         Banks.Clear();
         var rng = Sky.RandomFor(Sky.Round, 2);
         int count = 5 + rng.Next(4);
@@ -132,28 +93,10 @@ internal static class Haze
             {
                 var off = new Vector3(((float)rng.NextDouble() - 0.5f) * size * 0.8f, 0f, ((float)rng.NextDouble() - 0.5f) * size * 0.8f);
                 float w = size * (0.35f + 0.35f * (float)rng.NextDouble()), l = size * (0.45f + 0.45f * (float)rng.NextDouble());
-                float h = 2.6f + (float)rng.NextDouble() * 1.4f;
-                var go = new GameObject("dice-weather-fog-bank");
-                go.SetActive(false);
-                Object.DontDestroyOnLoad(go);
-                var at = centre + off + new Vector3(0f, h * 0.5f - 0.2f, 0f);
-                go.transform.position = at;
-                go.transform.rotation = Quaternion.AngleAxis((float)rng.NextDouble() * 180f, Vector3.up);
-                var lf = go.AddComponent<LocalVolumetricFog>();
-                var p = lf.parameters;
-                p.albedo = new Color(0.94f, 0.96f, 0.99f);
-                p.meanFreePath = 9999f;
-                p.size = new Vector3(w, h, l);
-                p.volumeMask = null;
-                // Soft all round: thin at the edges, thinning upward, flat on the ground.
-                p.positiveFade = new Vector3(0.45f, 0.7f, 0.45f);
-                p.negativeFade = new Vector3(0.45f, 0.05f, 0.45f);
-                p.invertFade = false;
-                p.distanceFadeStart = 9000f;
-                p.distanceFadeEnd = 10000f;
-                lf.parameters = p;
-                go.SetActive(true);
-                Banks.Add((lf, at, Mathf.Max(w, l)));
+                float turn = (float)rng.NextDouble() * Mathf.PI;
+                rng.NextDouble();
+                var part = new Mist.Part { At = centre + off, A = w * 0.62f, B = l * 0.62f, Cos = Mathf.Cos(turn), Sin = Mathf.Sin(turn) };
+                Banks.Add((part, Mathf.Max(w, l)));
             }
         }
     }
@@ -169,13 +112,16 @@ internal static class Haze
         gloom *= 1f - 0.7f * Mathf.Clamp01((camY - Thunder.CloudBase + 6f) / 30f);
         _gloom = Mathf.MoveTowards(_gloom, gloom, dt * 0.04f);
         bool banks = Sky.Kind == Kind.Fog && Amount > 0.001f || TestBank > 0f;
-        // Volumetric fog (a couple of milliseconds) only when something needs it: fog banks, the curtains of rain under
-        // storms, a twister's murk, the night mist that the lights glow in.
-        bool vol = banks || Thunder.NeedVolumetrics || Night.WantsMist;
+        // The sheet: the banks of a foggy round, or at night a thin mist over the low ground.
+        float sheet = Mathf.Max(banks ? (TestBank > 0f ? Mathf.Max(Amount, TestBank) : Amount) : 0f, Night.MistAmount * 1.2f);
+        // Volumetric fog (a couple of milliseconds) only for the glow of the lights in the night mist, and only from
+        // close in: HDRP works it out in slices at growing distances from the camera, and a thin layer of it seen from
+        // higher up shows each slice as a ring round the camera. From there the sheet alone is the mist.
+        bool vol = Night.WantsMist;
         // A lightning flash nearby lights up the whole picture for a moment, flickering, even when the bolt itself is
         // off the screen.
         _flash = Mathf.Max(0f, _flash - Time.deltaTime * 3.2f);
-        if (Amount <= 0.001f && _gloom <= 0.001f && TestMfp < 0f && !vol && !Day.Toning && _flash <= 0f)
+        if (Amount <= 0.001f && _gloom <= 0.001f && TestMfp < 0f && !vol && !Day.Toning && _flash <= 0f && sheet <= 0.002f)
         {
             if (_volume != null) _volume.weight = 0f;
             HideBanks();
@@ -186,66 +132,54 @@ internal static class Haze
         // Full weight (a weight blends our numbers with the game's, and its fog is 10 000 units thin): the strength is
         // in the numbers.
         _volume.weight = 1f;
-        _fog.meanFreePath.value = TestMfp > 0f ? TestMfp : 1f / Mathf.Lerp(1f / 2000f, 1f / 16f, Amount);
+        // The plain fog only greys the distance a little (the sheet is the fog one sees).
+        _fog.meanFreePath.value = TestMfp > 0f ? TestMfp : 1f / Mathf.Lerp(1f / 2000f, 1f / 30f, Amount);
         _fog.maximumHeight.value = TestHeight > 0f ? TestHeight : Mathf.Lerp(2f, 6f, Amount) * (1f - 0.35f * Night.Level);
         // Volumetric fog is only worked out this far from the camera: far enough to reach past the islands in view.
         var cam = View.Cam;
         float reach = cam != null ? ((Vector3)cam.transform.position - View.Focus).magnitude : 80f;
         _fog.depthExtent.value = Mathf.Clamp(reach * 1.6f, 64f, 600f);
-        // HDRP works volumetric fog out in slices at growing distances from the camera: a thin layer of it seen from high
-        // above shows each slice as a ring round the camera, whatever their number. So from high up (where no lamp's
-        // glow in the mist could be seen anyway) only the plain fog is drawn, which has no slices.
-        _high = _high ? camY > 42f : camY > 52f;
+        // Close in only (see above); from higher up no lamp's glow in the mist could be seen anyway.
+        _low = _low ? camY < 34f : camY < 28f;
         var tone = Day.Tone();
         float flash = _flash > 0f ? _flash * (0.6f + 0.4f * Mathf.Sin(Time.time * 47f)) * (_flash > 0.75f || _flash < 0.45f ? 1f : 0.35f) : 0f;
         _gain.gain.value = new Vector4(tone.x * (1f - _gloom * 0.1f), tone.y * (1f - _gloom * 0.05f), tone.z * (1f + _gloom * 0.03f) + flash * 0.06f,
             tone.w - _gloom * (1f + tone.w) + flash * 0.55f);
-        Volumetrics(vol && !_high);
-        if (!banks) { HideBanks(); return; }
-        if (_bankRound != Sky.Round || Banks.Count == 0) PlaceBanks();
-        var drift = Sky.Drift * (0.35f * (t - Sky.RoundStart));
-        foreach (var (fog, start, size) in Banks)
+        Volumetrics(vol && _low);
+        Now.Clear();
+        if (banks)
         {
-            if (fog == null) continue;
-            if (!fog.gameObject.activeSelf) fog.gameObject.SetActive(true);
-            fog.transform.position = start + drift;
-            var p = fog.parameters;
-            // Mean free path: how far one sees inside the bank.
-            p.meanFreePath = TestBank > 0f ? TestBank : 1f / Mathf.Lerp(1f / 300f, 1f / 3f, Amount);
-            fog.parameters = p;
+            if (_bankRound != Sky.Round || Banks.Count == 0) PlaceBanks();
+            var drift = Sky.Drift * (0.35f * (t - Sky.RoundStart)) + _here;
+            foreach (var (part, _) in Banks)
+            {
+                var p = part;
+                p.At += drift;
+                Now.Add(p);
+            }
         }
+        Plugin.Try("fog sheet", () => Mist.Frame(t, sheet, Now, banks ? Mist.Film : 0.5f));
     }
 
-    static void HideBanks()
-    {
-        foreach (var b in Banks) if (b.Fog != null && b.Fog.gameObject.activeSelf) b.Fog.gameObject.SetActive(false);
-    }
+    static Vector3 _here;
+
+    static void HideBanks() => Mist.Frame(0f, 0f, Now, 0f);
 
     public static string Banks_()
     {
-        var sb = new System.Text.StringBuilder($"focus {View.Focus.x:0},{View.Focus.z:0} map {Sky.MapCentre.x:0},{Sky.MapCentre.z:0} r {Sky.MapRadius:0}; banks:");
-        foreach (var (fog, start, size) in Banks)
-            if (fog != null) sb.Append($" {fog.transform.position.x:0},{fog.transform.position.y:0.0},{fog.transform.position.z:0} size {size:0} mfp {fog.parameters.meanFreePath:0.0} active {fog.isActiveAndEnabled};");
+        var sb = new System.Text.StringBuilder($"focus {View.Focus.x:0},{View.Focus.z:0} map {Sky.MapCentre.x:0},{Sky.MapCentre.z:0} r {Sky.MapRadius:0}; sheet {Mist.Shown:0.00}; banks:");
+        foreach (var p in Now) sb.Append($" {p.At.x:0},{p.At.z:0} {p.A * 2f:0}x{p.B * 2f:0};");
         return sb.ToString();
     }
 
-    public static void NoMask()
-    {
-        foreach (var (fog, _, _) in Banks)
-        {
-            if (fog == null) continue;
-            var p = fog.parameters;
-            p.volumeMask = null;
-            fog.parameters = p;
-        }
-    }
+    public static void NoMask() { }
 
-    // Test: the first bank to the middle of the view.
+    // Test: the banks moved so that the first one lies in the middle of the view.
     public static void BankHere()
     {
         if (Banks.Count == 0) return;
-        var b = Banks[0];
-        Banks[0] = (b.Fog, View.Focus + new Vector3(0f, 1.5f, 0f) - Sky.Drift * (0.35f * (Time.time - Sky.RoundStart)), b.Size);
+        var first = Now.Count > 0 ? Now[0].At - _here : Banks[0].Part.At;
+        _here = View.Focus - first;
     }
 
     public static void Restore()
@@ -254,9 +188,11 @@ internal static class Haze
         _gloom = 0f;
         Volumetrics(false);
         if (_volume != null) _volume.weight = 0f;
-        foreach (var b in Banks) if (b.Fog != null) Object.Destroy(b.Fog.gameObject);
         Banks.Clear();
+        Now.Clear();
+        _here = Vector3.zero;
         _bankRound = -1;
+        Mist.Clear();
     }
 }
 

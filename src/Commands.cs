@@ -280,6 +280,33 @@ internal static class Commands
                         Plugin.L.LogInfo($"HDRP/Decal {(sh != null ? "found" : "missing")}, {n} decal shaders loaded.");
                         break;
                     }
+                    case "mist":
+                        // mist COVER HEIGHT FILM BRIGHT (-1 leaves one): tune the fog sheet (test).
+                        if (a.Length > 0 && a[0] != "-1") Mist.Cover = float.Parse(a[0], Inv);
+                        if (a.Length > 1 && a[1] != "-1") Mist.Height = float.Parse(a[1], Inv);
+                        if (a.Length > 2 && a[2] != "-1") Mist.Film = float.Parse(a[2], Inv);
+                        if (a.Length > 3 && a[3] != "-1") Mist.Bright = float.Parse(a[3], Inv);
+                        Plugin.L.LogInfo($"Fog sheet: cover {Mist.Cover} height {Mist.Height} film {Mist.Film} bright {Mist.Bright}, shown {Mist.Shown:0.00}; {Haze.Banks_()}");
+                        break;
+                    case "curtains":
+                        // curtains COVER SPRAY NEARFADE (-1 leaves one): tune the far rain (test).
+                        if (a.Length > 0 && a[0] != "-1") Shafts.Cover = float.Parse(a[0], Inv);
+                        if (a.Length > 1 && a[1] != "-1") Shafts.Spray = float.Parse(a[1], Inv);
+                        if (a.Length > 2 && a[2] != "-1") Shafts.NearFade = float.Parse(a[2], Inv);
+                        Plugin.L.LogInfo($"Rain curtains: {Shafts.Drawn} drawn, cover {Shafts.Cover} spray {Shafts.Spray} near fade {Shafts.NearFade}");
+                        break;
+                    case "camy":
+                    {
+                        // camy Y: lift the game's camera rig to this height (test), to see the view zoomed further out.
+                        var cm2 = Object.FindObjectOfType<DiceKingdoms.Interface.CameraMovement>();
+                        if (cm2 == null) break;
+                        var tr2 = cm2.transform;
+                        var p2 = (Vector3)tr2.position;
+                        p2.y = float.Parse(a[0], Inv);
+                        tr2.position = p2;
+                        Plugin.L.LogInfo($"Camera rig at {tr2.position}, camera at {View.Cam?.transform.position}, heights {cm2.minHeight}..{cm2.maxHeight}");
+                        break;
+                    }
                     case "look":
                     {
                         var at = new Vector3(float.Parse(a[0], Inv), 0f, float.Parse(a[1], Inv));
