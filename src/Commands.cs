@@ -266,6 +266,13 @@ internal static class Commands
                         Plugin.L.LogInfo(Wet.Describe());
                         if (a.Length == 0) Plugin.L.LogInfo(Wet.Colours());
                         break;
+                    case "glowhue":
+                        // glowhue G B [SMEAR HALO HALOGAIN]: the mirrored lights' colour and soft glow (test).
+                        Wet.Hue(float.Parse(a[0], Inv), float.Parse(a[1], Inv));
+                        if (a.Length > 2) Wet.SmearGain = float.Parse(a[2], Inv);
+                        if (a.Length > 3) Wet.Halo = float.Parse(a[3], Inv);
+                        if (a.Length > 4) Wet.HaloGain = float.Parse(a[4], Inv);
+                        break;
                     case "glowtest": Plugin.L.LogInfo(Wet.GlowTest(a.Length > 0 ? float.Parse(a[0], Inv) : 0.012f, a.Length > 1 ? float.Parse(a[1], Inv) : 1.2f)); break;
                     case "glow":
                         // glow [GAIN STREAK RING WIN LAMP FIRE FLIP EDGESKY] (-1 leaves one): the lights mirrored in puddles (test).

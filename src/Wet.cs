@@ -1285,14 +1285,15 @@ internal static class Wet
     static readonly Color[] FW = new Color[MaxFilm * Slots];
     static Il2CppStructArray<UV2> _fu;
     static Il2CppStructArray<Color> _fw;
-    public static float SmearGain = 0.5f;
+    public static float SmearGain = 0.5f, Halo = 1.3f, HaloGain = 0.18f;
     static readonly float[] RingX = new float[MaxRings], RingZ = new float[MaxRings], RingT = new float[MaxRings];
     static int _rings;
     static float _ringDebt, _lastLights;
     public static float LightGain = 1f, StreakGain = 1f, RingGain = 1f, WinBright = 6f, LampBright = 5f, FireBright = 4f;
     public static bool GlowFlip, DebugSpot;
     public static int Mirrored;               // lights mirrored in the last frame (test)
-    static readonly Color WinColour = new(1f, 0.62f, 0.3f), LampColour = new(1f, 0.58f, 0.26f), FireColour = new(1f, 0.46f, 0.16f);
+    static Color WinColour = new(1f, 0.42f, 0.13f), LampColour = new(1f, 0.5f, 0.18f), FireColour = new(1f, 0.36f, 0.08f);
+    public static void Hue(float g, float b) { WinColour = new Color(1f, g, b); LampColour = new Color(1f, g + 0.08f, b + 0.05f); FireColour = new Color(1f, g - 0.06f, b * 0.6f); }
 
     static bool MakeGlow()
     {
@@ -1567,7 +1568,7 @@ internal static class Wet
             if (Image(eye, at - r - up, h, out float ax, out float az) && Image(eye, at + r - up, h, out float bx, out float bz)
                 && Image(eye, at + r + up, h, out float cx, out float cz) && Image(eye, at - r + up, h, out float dx, out float dz))
                 Quad(ax, az, bx, bz, cx, cz, dx, dz, 0, c * calm);
-            Sprite(px, pz, tx, tz, size * 1.3f, size * 1.3f, 1, c * (0.18f * calm));
+            Sprite(px, pz, tx, tz, size * Halo, size * Halo, 1, c * (HaloGain * calm));
         }
         else
         {
