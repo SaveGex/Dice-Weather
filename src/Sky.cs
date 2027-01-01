@@ -48,6 +48,7 @@ internal static class Sky
     {
         InMatch = false;
         Off();
+        Plugin.Try("waves clear", Waves.Clear);
         Round = -1;
     }
 
@@ -78,6 +79,7 @@ internal static class Sky
         Plugin.Try("sway off", Sway.Restore);
         Plugin.Try("twister off", Twister.Clear);
         Plugin.Try("bits off", Bits.Clear);
+        Plugin.Try("waves off", Waves.Off);
         _effectsOn = false;
         Level = 0f;
     }
@@ -215,6 +217,7 @@ internal static class Sky
         Haze.Frame(dt, t); Driver.Lap(3);
         Overcast.Frame(dt, t);
         Storm.Frame(dt, t); Driver.Lap(4);
+        Plugin.Try("sea waves", () => Waves.Frame(dt, t)); Driver.Lap(6);
         Wet.Frame(dt, t); Driver.Lap(6);
         Sway.Frame(dt, t);
         Bits.Frame(dt, t); Rain.Frame(dt, t); Driver.Lap(4);
