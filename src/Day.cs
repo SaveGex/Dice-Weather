@@ -12,7 +12,7 @@ namespace Weather;
 // turns into morning through the sunrise, never back through the evening. The hours come from the config. While the
 // dice of the harvest fill the screen, or the game swings the camera to the disasters, the clock waits, and so does
 // the phase's own course: when the picture is yours again the phase picks up from where it stood (after the dice, the
-// sunrise and the morning), so the changes are seen, not missed behind the interface.
+// sunrise and the morning), so the changes are seen, not missed behind the interface. A match opens at sunrise.
 internal static class Day
 {
     public static float ForcedHour = -1f;
@@ -43,7 +43,7 @@ internal static class Day
         static float Toward(float from, float to, float age, float seconds) => Mathf.Lerp(from, to, Mathf.Clamp01(age / seconds));
         return Sky.Phase switch
         {
-            MatchPhase.Start => Toward(harvest - 2.5f, harvest, age, 8f),
+            MatchPhase.Start => Toward(harvest - 1.5f, harvest, age, 10f),
             MatchPhase.Harvest => Toward(harvest, disasters - 1f, age, 45f),
             MatchPhase.Disasters => Toward(disasters, build - 0.5f, age, 35f),
             MatchPhase.Build => Toward(build, Mathf.Max(build, 18.2f), age, 110f),
@@ -62,11 +62,16 @@ internal static class Day
         {
             _gameTime = cycle.timeOfDay; _gameTarget = cycle.targetTimeOfDay;
             _driving = true;
-            if (_clock < 0f) _clock = ToHours(cycle.timeOfDay);
         }
         if (Sky.PhaseStart != _phaseMark) { _phaseMark = Sky.PhaseStart; _phaseSeen = 0f; }
         Busy = ForcedHour < 0f && IsBusy(t);
         if (!Busy) _phaseSeen += dt;
+        if (_clock < 0f)
+        {
+            // A match just begun, or the weather just turned back on: straight to the round's hour. Running there from
+            // the game's own clock (midday) went round through the evening and the night in the first seconds.
+            _clock = ForcedHour >= 0f ? ForcedHour : Wanted(_phaseSeen);
+        }
         float want = ForcedHour >= 0f ? ForcedHour : Busy ? _clock % 24f : Wanted(_phaseSeen);
         // Forward only: the wanted hour on the clock's current day or the next.
         float day = Mathf.Floor(_clock / 24f) * 24f;

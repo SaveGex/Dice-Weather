@@ -24,7 +24,7 @@ internal static class Waves
 {
     // Tuning (test: "waves KEY VALUE").
     public static float Calm = 0.1f, Breeze = 0.14f, Rough = 0.55f, Len = 1f, Speed = 1f, Choppy = 0.8f, G = 1.4f;
-    public static float Lit = 1f, Mirror = 1f, Glint = 2.2f, GlintW = 0.03f, Cap = 0.45f, FoamJ = 0.6f, FoamMin = 0.3f, CapAt = 0.25f, Density = 0.35f, Vary = 0.35f, Boost = 0.8f;
+    public static float Lit = 0.5f, Mirror = 0.5f, Glint = 2.2f, GlintW = 0.06f, Sparkle = 0.2f, GlintMax = 0.08f, Cap = 0.45f, FoamJ = 0.6f, FoamMin = 0.3f, CapAt = 0.25f, Density = 0.35f, Vary = 0.35f, Boost = 0.3f;
     public static float ShoreIn = 1.5f, ShoreOut = 9f, Force = 0f, Step = 1f, Rate = 60f;
     public static int N = 64;
     public static bool Test = true, AutoStep = true;
@@ -46,7 +46,10 @@ internal static class Waves
     static int _n, _cx = int.MinValue, _cz = int.MinValue;
     static float _step, _y = float.NaN, _lastT = -1f, _oy;
     static float _ox0, _oz0;
-    static bool _shown;
+    static bool _shown, _hasLand;
+    // A match's first moments (islands, sun and wind still settling) show no swell; then it comes up gently.
+    static float _showT = -1f, _fade;
+    public static float Delay = 2.5f, FadeIn = 5f;
 
     // The grid's corners (N+1 squared): displaced position, how far the water bunches up (white caps), how high the
     // sea runs there.
@@ -119,8 +122,12 @@ internal static class Waves
     static void Draw(float t)
     {
         if (!FindSea() || !Make()) return;
-        if (!_shown) { _shown = true; _go.SetActive(true); _lastT = -1f; }
-        if (_shore == null || Time.unscaledTime > _nextField) { _nextField = Time.unscaledTime + 30f; Field(); }
+        if (_shore == null || Time.unscaledTime > _nextField) { bool got = Field(); _hasLand |= got; _nextField = Time.unscaledTime + (got ? 30f : 1f); }
+        if (!_hasLand) { if (_shown) Off(); return; }
+        if (!_shown) { _shown = true; _go.SetActive(true); _lastT = -1f; _showT = Time.unscaledTime; }
+        float fade = Mathf.Clamp01((Time.unscaledTime - _showT - Delay) / FadeIn);
+        fade = fade * fade * (3f - 2f * fade);
+        if (fade != _fade) { _fade = fade; _lastT = -1f; }
         if (AutoStep)
         {
             // Finer facets close up, coarser far out, so they stay about the same size on screen. The size follows the
@@ -346,7 +353,8 @@ internal static class Waves
         // Daylight on the facets: the sun's own strength (weaker low down, at night only the moon), less under storms.
         _lightK = Mathf.Lerp(1f, 0.22f, _night) * (1f - 0.55f * storm) * high;
         // The sun itself in the water: not through cloud, not from below the horizon.
-        _glintK = Mathf.Clamp01(_toSun.y / 0.05f) * (1f - Mathf.Clamp01(cloud * 1.2f)) * (1f - storm) * Mathf.Lerp(1f, 0.25f, _night);
+        _glintK = Mathf.Clamp01(_toSun.y / 0.05f) * (1f - Mathf.Clamp01(cloud * 1.2f)) * (1f - storm) * Mathf.Lerp(1f, 0.25f, _night)
+            * (1f - 0.7f * Mathf.Clamp01((_toSun.y - 0.5f) / 0.35f));
         // The sky the faces mirror: pale blue by day, warm low down, grey under storms, dark blue at night.
         var day = Color.Lerp(new Color(0.72f, 0.84f, 0.97f), new Color(0.62f, 0.66f, 0.7f), Mathf.Max(cloud, storm));
         float low = 1f - Mathf.Clamp01(_toSun.y / 0.4f);
@@ -401,7 +409,17 @@ internal static class Waves
             float rx = mx - 2f * rvn * nx, ry = my - 2f * rvn * ny, rz = mz - 2f * rvn * nz;
             float rs = rx * _toSun.x + ry * _toSun.y + rz * _toSun.z, g = 0f;
             if (rs > 1f - GlintW) { g = (rs - (1f - GlintW)) / GlintW; g *= g; }
-            if (g > 0f) { float sg = g * Glint * _glintK; r += _sunC.r * sg; gr += _sunC.g * sg; bl += _sunC.b * sg; }
+            if (g > 0f && _glintK > 0f)
+            {
+                // Glitter, not a sheet: only some faces flash, each for a moment, and none burns white.
+                uint gh = (uint)ix * 2654435761u ^ (uint)iz * 40503u ^ (uint)(tri + 7) * 2246822519u;
+                gh ^= gh >> 15; gh *= 0x2c1b3c6du; gh ^= gh >> 12;
+                float p1 = (gh & 0xffff) / 65536f, p2 = (gh >> 16) / 65536f;
+                float tw = 0.5f + 0.5f * MathF.Sin(_t * (5f + 4f * p2) + p1 * 40f);
+                tw = p1 < Sparkle ? tw * tw * tw * tw : 0f;
+                float sg = MathF.Min(GlintMax, g * Glint * _glintK * tw);
+                r += _sunC.r * sg; gr += _sunC.g * sg; bl += _sunC.b * sg;
+            }
             // White caps: only in a sea high enough to break (a storm near), only on faces high on the steepest crests,
             // only on some faces (each its own, so they come small and broken), each fading in and out over a few seconds.
             float cap = 0f, gate = Mathf.Clamp01((amp - FoamMin) / 0.25f);
@@ -430,6 +448,7 @@ internal static class Waves
                 dark = dark * (1f - cap) + cap;
                 _capCount++;
             }
+            r *= _fade; gr *= _fade; bl *= _fade; dark *= _fade;
             // The sheet's shader draws colour times cover over the sea dimmed by cover squared.
             float al = MathF.Sqrt(Mathf.Clamp01(dark));
             if (r + gr + bl > 0.003f && al < 0.12f) al = 0.12f;
@@ -440,7 +459,7 @@ internal static class Waves
     }
 
     // Distance to the nearest land, on a 1-unit grid over the map (two chamfer passes).
-    static void Field()
+    static bool Field()
     {
         var c = Sky.MapCentre;
         float r = Sky.MapRadius + 24f;
@@ -448,11 +467,14 @@ internal static class Waves
         _sx = c.x - r; _sz = c.z - r;
         var d = new float[_sw * _sh];
         const float Big = 99f;
+        bool land = false;
         for (int j = 0; j < _sh; j++)
             for (int i = 0; i < _sw; i++)
             {
                 var p = new Vector3(_sx + i + 0.5f, 0f, _sz + j + 0.5f);
-                d[j * _sw + i] = Ground.At(p) != null && Ground.Height(p, out _, out _) ? 0f : Big;
+                bool on = Ground.At(p) != null && Ground.Height(p, out _, out _);
+                d[j * _sw + i] = on ? 0f : Big;
+                land |= on;
             }
         const float D1 = 1f, D2 = 1.4142f;
         for (int j = 0; j < _sh; j++)
@@ -484,6 +506,7 @@ internal static class Waves
                 d[k] = v;
             }
         _shore = d;
+        return land;
     }
 
     static float Shore(float x, float z)
@@ -498,12 +521,13 @@ internal static class Waves
     {
         if (_go != null) _go.SetActive(false);
         _shown = false;
+        _showT = -1f; _fade = 0f;
     }
 
     public static void Clear()
     {
         Off();
-        _sea = null; _y = float.NaN; _shore = null; _baseAng = float.NaN;
+        _sea = null; _y = float.NaN; _shore = null; _baseAng = float.NaN; _hasLand = false;
         _cx = _cz = int.MinValue;
     }
 

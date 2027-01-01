@@ -246,6 +246,8 @@ internal static class Commands
                             case "sky": Waves.Mirror = v; break;
                             case "glint": Waves.Glint = v; break;
                             case "glintw": Waves.GlintW = v; break;
+                            case "sparkle": Waves.Sparkle = v; break;
+                            case "glintmax": Waves.GlintMax = v; break;
                             case "cap": Waves.Cap = v; break;
                             case "foamj": Waves.FoamJ = v; break;
                             case "foammin": Waves.FoamMin = v; break;
